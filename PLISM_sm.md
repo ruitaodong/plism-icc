@@ -26,31 +26,30 @@ Source list: `PLISM_sm_en.csv` (57,902 rows).
   Some names contain typos (`13_major_salvary_gland`, `25_ceberal_cortex`, `20_broncus`,
   `34_colon_adenocarcionma`): join on the number prefix.
 
-Release [`PLISM_sm`](https://github.com/ruitaodong/plism-icc/releases/tag/PLISM_sm):
-`PLISM_sm-GT450.tar.bz2` (1.2 GB) and `PLISM_sm-P.tar.bz2` (1.15 GB), 8,908 PNGs (4,454 per
-scanner), all decoding and matching the CSV.
+Used here: the 8,908 PNGs of GT450 and P (4,454 per scanner), all decoding and matching the CSV. They come from the PLISM dataset on Figshare+ and are not
+republished with this repository; `lists/plism_sm/` names the files.
 
 ## 2. Registration (GT450 vs P)
 
 40 random groups per stain (519 pairs), lightness correlation, best integer shift, and an
 affine fit to 4 x 4 sub-block shifts.
 
-| | PLISM-sm | Owkin 224 px tiles (release `300`) |
-|---|---|---|
-| Correlation as stored | **0.93** | 0.03 |
-| After best shift | 0.94 | about 0.75 |
-| Pairs with r > 0.6 | **97%** (92-100% per stain) | about 77% (42-98% per stain) |
-| Shift needed | **median 1 px**, p90 3.6 px | median about 25 px, p90 about 60 px |
-| Rotation / scale within a patch | +0.01 deg / < 0.2% | similar |
-| Local residual | about 2 px | < 1 px after shifting |
+| | PLISM-sm |
+|---|---|
+| Correlation as stored | **0.93** |
+| After best shift | 0.94 |
+| Pairs with r > 0.6 | **97%** (92-100% per stain) |
+| Shift needed | **median 1 px**, p90 3.6 px |
+| Rotation / scale within a patch | +0.01 deg / < 0.2% |
+| Local residual | about 2 px |
 
 Per stain (correlation before / after / share r > 0.6): GIV 0.92 / 0.93 / 100%, GIVH 0.92 /
 0.94 / 97.5%, GM 0.91 / 0.92 / 95%, GMH 0.87 / 0.88 / 92.3%, GV 0.92 / 0.95 / 97.5%, GVH 0.92 /
 0.95 / 95%, HR 0.96 / 0.96 / 97.5%, HRH 0.93 / 0.93 / 95%, KR 0.89 / 0.93 / 97.5%, KRH 0.94 /
 0.95 / 97.5%, LM 0.92 / 0.93 / 97.5%, LMH 0.95 / 0.96 / 92.5%, MY 0.95 / 0.95 / 100%.
 
-The pale stains that registered worst in the Owkin tiles (MY, LMH, LM) are as good as the
-others here. Per-patch alignment is only a safety net.
+The pale stains (MY, LMH, LM) register as well as the others. Per-patch alignment is only a
+safety net.
 
 ## 3. Pixel scale
 

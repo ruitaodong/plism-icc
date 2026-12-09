@@ -17,20 +17,21 @@ own models, and applying the profiles to rasters.
 All data published with this repository come from PLISM, created by Ochi, Komura, Onoyama and
 Ishikawa (University of Tokyo):
 
-| Step | What | Where | License |
-|------|------|-------|---------|
-| 1. Original dataset | PLISM: 46 tissue types, 13 H&E staining conditions, 7 WSI scanners + 6 smartphones | Figshare+, [doi:10.25452/figshare.plus.c.6773925](https://doi.org/10.25452/figshare.plus.c.6773925) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| 2. Registered tiles | 91 slides (13 stains x 7 scanners), 16,278 tiles of 224x224 px each, registered to the `GMH_S60` slide with Elastix | Hugging Face, [owkin/plism-dataset](https://huggingface.co/datasets/owkin/plism-dataset) (Owkin) | CC BY 4.0 |
-| 3a. Subset (this repo) | 3,000 tile pairs of stain `HRH`, scanners `GT450` and `P` | [Release v1](https://github.com/ruitaodong/plism-icc/releases/tag/v1) | CC BY 4.0 (inherited) |
-| 3b. Subset (this repo) | 300 matched tiles for each of the 13 stains, scanners `GT450` and `P` (26 files, same tile ids in all) | [Release 300](https://github.com/ruitaodong/plism-icc/releases/tag/300) | CC BY 4.0 (inherited) |
-| 3c. Subset of step 1 (this repo) | PLISM-sm images of scanners `GT450` and `P` only: 4,454 PNGs each (512x512), all 13 stains | [Release PLISM_sm](https://github.com/ruitaodong/plism-icc/releases/tag/PLISM_sm) | CC BY 4.0 (inherited) |
-| 3d. Subset of step 1 (this repo) | Original whole-slide images of stains `HRH` and `HR`: `HRH_GT450.svs`, `HR_GT450.svs` (0.26212 um/px), `HRH_P.tiff`, `HR_P.tiff` (0.25 um/px), `HRH_AT2.svs`; the PLISM-wsi tiles of `HRH` for `GT450` and `P` (`HRH_GT450.tar.gz`, `HRH_P.tar.gz`) and the tile list `PLISM_wsi_en.csv` | [Release PLISM_wsi](https://github.com/ruitaodong/plism-icc/releases/tag/PLISM_wsi) | CC BY 4.0 (inherited) |
+| What | Where | License |
+|------|-------|---------|
+| Original dataset. PLISM: 46 tissue types, 13 H&E staining conditions, 7 WSI scanners + 6 smartphones | Figshare+, [doi:10.25452/figshare.plus.c.6773925](https://doi.org/10.25452/figshare.plus.c.6773925) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Subset republished with this repository. Original whole-slide images of stains `HRH` and `HR`: `HRH_GT450.svs`, `HR_GT450.svs` (0.26212 um/px), `HRH_P.tiff`, `HR_P.tiff` (0.25 um/px), `HRH_AT2.svs`; the PLISM-wsi tiles of `HRH` for `GT450` and `P` (`HRH_GT450.tar.gz`, `HRH_P.tar.gz`) and the tile list `PLISM_wsi_en.csv` | [Release PLISM_wsi](https://github.com/ruitaodong/plism-icc/releases/tag/PLISM_wsi) | CC BY 4.0 (inherited) |
 
-Releases `v1` and `300` keep the layout of step 2: one dataset per tile, named `tile_<level>_<x>_<y>`,
-each a `(224, 224, 3)` uint8 RGB array, gzip-compressed. Releases `PLISM_sm` and `PLISM_wsi`
-contain PLISM files from step 1 (`PLISM_sm`: PNGs in `<stain>/<scanner>/<coordinate>.png`,
-packed as `.tar.bz2`; `PLISM_wsi`: the slides as published, and PNG tiles packed as `.tar.gz`). Licensing, attribution and the list of
-changes are in [license.md](license.md).
+Two parts of PLISM are used:
+
+- **PLISM-sm**: 512 x 512 PNG fields in `<stain>/<device>/<coordinate>.png`. Only the `GT450` and `P`
+  scanner images are used (4,454 each, all 13 stains; lists in `lists/plism_sm/`). Get them from
+  Figshare+; they are not republished here. See [PLISM_sm.md](PLISM_sm.md).
+- **PLISM-wsi**: the original slides and the tiles cut from them. The files used here are in release
+  `PLISM_wsi`, the slides as published and the PNG tiles packed as `.tar.gz`. See
+  [PLISM_wsi.md](PLISM_wsi.md).
+
+Licensing, attribution and the list of changes are in [license.md](license.md).
 
 ### Scanners
 
@@ -44,8 +45,7 @@ changes are in [license.md](license.md).
 | `GT450` | Leica | Aperio GT450 |
 | `P` | Philips | UltraFast Scanner |
 
-From the smartphone subset (PLISM-sm), only the GT450 and P scanner images are used; the
-smartphone images are not (see [PLISM_sm.md](PLISM_sm.md)).
+Only `GT450` and `P` (and one `AT2` slide for locating fields) are used here.
 
 ### Staining conditions
 
@@ -103,7 +103,7 @@ not copied into this repository.
 | `model_plugin_template.py` | Template plugin (PyTorch, ONNX variant in comments): `TILE`, `load()`, `predict()` returning probabilities and optional features. |
 | `fit_blur.py` | Same fit directly from two patch HDF5 files, without pyramids or tuning. Saves/merges joint histograms (`--save-bins`, `--from-bins`, `--shard i/n`) for parallel extraction and refits. |
 | `fit_correct.py` | Registration-based variant: per-patch and per-block alignment, block averaging, fit, correction of every source patch, before/after metrics and a comparison figure. |
-| `align_score.py`, `run_align_score.sh` | Alignment score per patch (L* correlation before shift, best shift, after shift, overlap, texture, tissue) and optionally per block (`--grid N`); the shell script runs every stain x scanner pair in parallel. |
+| `align_score.py` | Alignment score per patch (L* correlation before shift, best shift, after shift, overlap, texture, tissue) and optionally per block (`--grid N`). |
 | `apply_icc_patch.py` | Apply a device link to one image (PNG/TIFF/...); minimal, numpy + Pillow only. Also the device-link reader of the other tools: `apply(icc, rgb_uint8)`, `read_devicelink`, `tetrahedral`, `devicelink_table` (all 256^3 colors), `apply_table`. |
 | `icc_tiff.py` | Apply a device link to TIFFs or whole folders: every level of a pyramid (top-level pages or SubIFDs), tiling, compression, predictor and description kept; page-by-page for files such as SVS (label/macro left unchanged); 8/16-bit and float; `--compression deflate|lzw|jpeg|none`, `--quality`. Loads one image at a time into memory, so it is meant for patches and pyramids, not full-resolution whole slides. |
 | `apply_icc_rasterio.py` | Apply a device link or input profile to a raster (`apply`), embed an input profile (`tag`), or inspect one (`info`). Device links: own tetrahedral evaluation; input profiles: LittleCMS, relative colorimetric, without precalculation (within 1-2 levels of the device link). |
@@ -117,17 +117,13 @@ not copied into this repository.
 | `wsi_xyz.py` | Pixels to CIE XYZ (D50): Philips UFS pixels via the sRGB definition, GT450 pixels via a Segue lut16 profile; `xyz_to_lab`. |
 | `analysis/plism_sm/` | PLISM-sm analyses. `sm_prep_chunk.py`, `sm_fit.py`: pair preparation and LUT fit / hold-out evaluation for one setting. `sm_xyz_fit.py`: the XYZ bridge (alignment, linear-light block means, soft-L1 fit of a 3x3 on Lab differences, 15% hold-out and leave-one-stain-out); writes the ICC input profile and device link, also from an existing matrix (`--from-matrix`). |
 | `analysis/plism_wsi/` | Cropping PLISM fields from the original slides with OpenSlide (example boxes for `HRH` prostate). |
-| `plism_icc.py` | Core library (patch listing, sRGB / Lab / dE00, lattice fit, ICC/`.cube` writers) and the original PLISM pipeline on Owkin's tiles (`--local-dir` or streaming from Hugging Face). |
-| `run_hrh.sh` | Runs `plism_icc.py` for the `HRH` stain on a local copy of owkin/plism-dataset (checks the files, offers to download them). |
-| `data_prep/` | How the data subsets were made: `sample_tiles.py` and `extract300.sh` (release `300`), and earlier block-sum extraction (`extract_b4.py`, `run_extract_b4.sh`, `plism_extract_bins8.py`); kept for reproducibility. |
+| `plism_icc.py` | Shared library: patch listing, sRGB / Lab / dE00, lattice fit (`fit_lut`, `apply_lut`), ICC and `.cube` writers. |
 | `gdal/` | Whole-slide resampling to a target pixel size with GDAL command-line tools: `wld_warp.sh`, `svs_warp_icc.sh` (resample, then `tificc` with a device link), `resample-job.yaml` (the same as a Kubernetes job). |
-
-| `tests/` | Smoke tests on synthetic data: fit, robust fit, ICC writers against the readers and LittleCMS, both pipelines end to end. `python -m pytest tests -q` (about 40 s). |
+| `tests/` | Smoke tests on synthetic data: fit, robust fit, ICC writers against the readers and LittleCMS, the pipeline end to end. `python -m pytest tests -q` (about 40 s). |
 
 Requirements: `pip install -r requirements.txt` (`numpy scipy scikit-image h5py tifffile imagecodecs
 pillow matplotlib`); optional per tool: `rasterio` (`apply_icc_rasterio.py`, `svs_scale_icc.py`),
-`openslide-python` (reading slides), `pandas` (`analysis/plism_sm/`), `huggingface_hub` (streaming
-PLISM), `pytest`. The scripts import each other from the repository root; run them from a clone.
+`openslide-python` (reading slides), `pandas` (`analysis/plism_sm/`), `pytest`. The scripts import each other from the repository root; run them from a clone.
 
 The ICC description and copyright tags default to PLISM (`... -> P (Philips)`, `Derived from PLISM
 (CC BY 4.0), Ochi et al. 2024`). For profiles fitted on other data, set `--name`, `--target-name`
@@ -310,7 +306,7 @@ hides this. See `PLISM_wsi.md`.
 | `analysis/plism_wsi/` | OpenSlide crops of PLISM fields from the original slides |
 | `analysis/plism_sm/` | pair preparation and fit / evaluation scripts for PLISM-sm |
 | `lists/plism_sm/` | PLISM-sm GT450/P file lists and manifests |
-| `figures/` | PLISM figures (registration, hold-out examples, affine vs LUT); captions in `figures/README.md` |
+| `figures/` | PLISM-sm figures (hold-out examples, affine vs LUT); captions in `figures/README.md` |
 
 See `PLISM_sm.md` for the PLISM-sm findings and `PLISM_wsi.md` for the tile geometry, slide
 headers, registration and sharpness.
@@ -339,11 +335,8 @@ If you use this repository or its data, please cite the original PLISM work:
 }
 ```
 
-For the registered tiles, also cite Owkin's work as listed on the
-[owkin/plism-dataset](https://huggingface.co/datasets/owkin/plism-dataset) page (arXiv:2501.16239).
-
 ## License
 
-Data and derived data: CC BY 4.0, with attribution to the PLISM authors and Owkin. Code: to be
-decided. See [license.md](license.md) for details, the changes made to the data, and the
-attribution text for releases.
+Data and derived data: CC BY 4.0, with attribution to the PLISM authors. Code: to be decided.
+See [license.md](license.md) for details, the changes made to the data, and the attribution text
+for the release.
