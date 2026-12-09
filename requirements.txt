@@ -1,0 +1,16 @@
+# Core: fitting, evaluation, applying profiles to patches and TIFFs
+numpy
+scipy
+scikit-image
+h5py
+tifffile
+imagecodecs
+pillow
+matplotlib            # grid_eval.py (error map colors)
+
+# Optional, per tool
+# rasterio            # apply_icc_rasterio.py, svs_scale_icc.py
+# openslide-python    # reading slides: linearize.py --region, apply_xyz_bridge.py --region, analysis/plism_wsi
+# pandas              # analysis/plism_sm
+# huggingface_hub     # plism_icc.py without --local-dir (streams owkin/plism-dataset)
+# pytest              # tests/
