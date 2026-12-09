@@ -26,6 +26,11 @@ Method
      (affine + smoothly decaying residual).
   4. Write <out>_devicelink.icc (RGB -> RGB), <out>_input.icc (RGB -> Lab, target treated as sRGB),
      <out>.cube and <out>_lut.npy.
+  --model xyz fits a linear map instead of the cube in step 3: source RGB -> XYZ by a fixed step
+  (--src-icc profile, or --src-gamma curve + sRGB primaries), then one 3x3 matrix in XYZ, by least
+  squares on Lab differences with the same reweighting. It writes the same files (the model sampled
+  at 65^3), <out>_xyz3x3.txt and, with --src-gamma, <out>_matrix.icc (curve + matrix, no table).
+  See fit_pyr.py for details.
 
 Requires plism_icc.py next to this script; numpy, scipy, h5py.
 """
@@ -125,6 +130,36 @@ def apply_chunked(lut, x, chunk=2_000_000):
     return np.concatenate([PI.apply_lut(lut, x[i:i + chunk]) for i in range(0, len(x), chunk)])
 
 
+def tukey_weights(r, cnt, c):
+    """Tukey biweights for residual lengths r of bins with pair counts cnt -> (weights, scale s);
+    s = 1.4826 * count-weighted median of r."""
+    o = np.argsort(r); cw = np.cumsum(cnt[o]); med = r[o][np.searchsorted(cw, cw[-1] / 2)]   # count-weighted median
+    s = 1.4826 * med
+    uu = r / (c * s)
+    return np.where(uu < 1, (1 - uu ** 2) ** 2, 0.0), s
+
+
+def robust_fit_xyz(b, to_xyz, c_tukey, iters):
+    """--model xyz: one 3x3 matrix in XYZ on the joint bins, with the same Tukey reweighting.
+    to_xyz: the fixed step source RGB -> XYZ (plism_icc.source_to_xyz); the target is treated as sRGB.
+    Residuals are Lab differences (length = dE76). Returns (M, weights, history)."""
+    u, cnt, sx, sy = b
+    X = np.concatenate([to_xyz(sx[i:i + 1_000_000] / cnt[i:i + 1_000_000, None]) for i in range(0, len(cnt), 1_000_000)])
+    Y = PI.srgb_decode(sy / cnt[:, None]) @ PI.M_SRGB_D50.T
+    lab_y = PI.xyz_to_lab(np.clip(Y, 1e-9, None))
+    w = np.ones(len(cnt))
+    M = PI.fit_xyz_matrix(X, Y, cnt)
+    hist = []
+    for it in range(iters if c_tukey > 0 else 0):
+        r = np.linalg.norm(PI.xyz_to_lab(np.clip(X @ M.T, 1e-9, None)) - lab_y, axis=1)
+        w, s = tukey_weights(r, cnt, c_tukey)
+        M = PI.fit_xyz_matrix(X, Y, cnt * w)
+        hist.append((s, float((cnt * (w == 0)).sum() / cnt.sum()), float((cnt * w).sum() / cnt.sum())))
+        print(f"  robust round {it + 1}: scale {s:.2f} dE76, rejected {100 * hist[-1][1]:.1f}% of pairs, "
+              f"mean weight {hist[-1][2]:.2f}", flush=True)
+    return M, w, hist
+
+
 def robust_fit(b, lut_size, lam, c_tukey, iters, penalty="slope", lam0=0.0):
     u, cnt, sx, sy = b
     xm, ym = sx / cnt[:, None], sy / cnt[:, None]
@@ -134,10 +169,7 @@ def robust_fit(b, lut_size, lam, c_tukey, iters, penalty="slope", lam0=0.0):
     hist = []
     for it in range(iters if c_tukey > 0 else 0):
         r = np.linalg.norm(apply_chunked(lut, xm) - ym, axis=1)
-        o = np.argsort(r); cw = np.cumsum(cnt[o]); med = r[o][np.searchsorted(cw, cw[-1] / 2)]   # count-weighted median
-        s = 1.4826 * med
-        uu = r / (c_tukey * s)
-        w = np.where(uu < 1, (1 - uu ** 2) ** 2, 0.0)
+        w, s = tukey_weights(r, cnt, c_tukey)
         lut = fit(xm, ym, cnt, w, lut_size, lam, key, penalty, lam0)
         hist.append((s * 255, float((cnt * (w == 0)).sum() / cnt.sum()), float((cnt * w).sum() / cnt.sum())))
         print(f"  robust round {it + 1}: scale {s * 255:.2f} levels, rejected {100 * hist[-1][1]:.1f}% of pairs, "
@@ -152,13 +184,14 @@ def main():
     ap.add_argument("--out", help="output prefix: <out>_devicelink.icc, <out>_input.icc, <out>.cube, <out>_lut.npy")
     ap.add_argument("--name", default="SRC", help="source device name used in the ICC descriptions")
     PI.add_profile_args(ap)
+    PI.add_model_args(ap)
     ap.add_argument("--sigma", type=float, default=3.0, help="common Gaussian blur, px (float; 0 = none)")
     ap.add_argument("--stride", type=int, default=0, help="pair sampling step, px (default: round(sigma), >= 1)")
     ap.add_argument("--bits", type=int, default=7, help="joint-histogram bits per channel per side (default 7; 6 = smaller file, ~0.3 level mean LUT difference)")
     ap.add_argument("--robust", type=float, default=2.5, help="Tukey constant c (lower = stronger; 4.685 standard; 0 = off)")
     ap.add_argument("--iters", type=int, default=4, help="robust reweighting rounds")
     ap.add_argument("--lam", type=float, default=3e-4, help="lattice smoothness")
-    ap.add_argument("--lut-size", type=int, default=33, help="lattice nodes per axis")
+    ap.add_argument("--lut-size", type=int, default=None, help="lattice nodes per axis (default 33; 65 for --model xyz)")
     ap.add_argument("--penalty", choices=["slope", "curvature"], default="slope", help="lattice penalty (see plism_icc.fit_lut)")
     ap.add_argument("--lam0", type=float, default=0.0, help="ridge toward the affine base (needed for --penalty curvature, e.g. 1e-4)")
     ap.add_argument("--save-bins", help="write the joint histogram to this .npz")
@@ -205,10 +238,20 @@ def main():
     if not args.out:
         ap.error("--out is required for fitting")
 
-    lut, w, hist = robust_fit(b, args.lut_size, args.lam, args.robust, args.iters, args.penalty, args.lam0)
+    args.lut_size = args.lut_size or (65 if args.model == "xyz" else 33)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    PI.write_profiles(args.out, lut, args.name, f"{args.name} to target (sigma {meta.get('sigma')})", args.target_name, args.copyright)
-    print(f"wrote {args.out}_devicelink.icc, {args.out}_input.icc, {args.out}.cube, {args.out}_lut.npy  ({time.time() - t0:.0f}s)")
+    title = f"{args.name} to target (sigma {meta.get('sigma')})"
+    if args.model == "xyz":
+        to_xyz = PI.source_to_xyz(args.src_gamma, args.src_icc)
+        M, w, hist = robust_fit_xyz(b, to_xyz, args.robust, args.iters)
+        print("M (XYZ_target = M @ XYZ_source) =\n" + "\n".join("  " + " ".join(f"{v: .5f}" for v in row) for row in M))
+        files = PI.write_xyz_outputs(args.out, M, args, PI.xyz_map_lut(M, to_xyz, args.lut_size), args.name, title,
+                                     args.target_name, args.copyright)
+    else:
+        lut, w, hist = robust_fit(b, args.lut_size, args.lam, args.robust, args.iters, args.penalty, args.lam0)
+        PI.write_profiles(args.out, lut, args.name, title, args.target_name, args.copyright)
+        files = [args.out + e for e in ("_devicelink.icc", "_input.icc", ".cube", "_lut.npy")]
+    print(f"wrote {', '.join(files)}  ({time.time() - t0:.0f}s)")
 
 
 if __name__ == "__main__":

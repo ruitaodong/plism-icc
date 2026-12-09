@@ -1,6 +1,6 @@
 """Smoke tests on synthetic data (no downloads): python -m pytest tests -q
 
-They cover the lattice fit, the robust fit, the ICC / .cube writers against the readers and against
+They cover the lattice fit, the linear map in XYZ, the robust fits, the ICC / .cube writers against the readers and against
 LittleCMS (Pillow), and the pipeline end to end (h5_pyramid -> fit_pyr -> grid_eval).
 """
 import csv
@@ -125,6 +125,35 @@ def test_shipped_lut_files_agree():
     assert np.abs(AP.read_devicelink(os.path.join(d, "gt450_to_p_plism_sm_devicelink.icc"))[1] - lut).max() < 1 / 65535
 
 
+def test_xyz_matrix_is_recovered():
+    rng = np.random.default_rng(8)
+    M = PI.M_SRGB_D50 @ A @ np.linalg.inv(PI.M_SRGB_D50)                  # the test mapping, written in XYZ
+    X = PI.srgb_decode(rng.random((50000, 3))) @ PI.M_SRGB_D50.T
+    Y = X @ M.T
+    assert np.abs(PI.fit_xyz_matrix(X, Y) - M).max() < 1e-4
+    Y[:5000] = rng.random((5000, 3))                                      # 10% of the pairs carry no information
+    bins = (None, np.ones(len(X)), PI.srgb_encode(X @ np.linalg.inv(PI.M_SRGB_D50).T), PI.srgb_encode(Y @ np.linalg.inv(PI.M_SRGB_D50).T))
+    plain, _, _ = FB.robust_fit_xyz(bins, PI.source_to_xyz("srgb"), 0, 0)
+    robust, _, hist = FB.robust_fit_xyz(bins, PI.source_to_xyz("srgb"), 2.5, 4)
+    assert np.abs(robust - M).max() < 0.2 * np.abs(plain - M).max()
+    assert 0.05 < hist[-1][1] < 0.30
+
+
+def test_matrix_profile_is_the_model_in_littlecms(tmp_path):
+    from PIL import Image, ImageCms
+    M = PI.M_SRGB_D50 @ A @ np.linalg.inv(PI.M_SRGB_D50) * 0.8
+    p = str(tmp_path / "m.icc")
+    PI.write_matrix_profile(p, M, 2.2, "SRC", "TGT", "test")
+    rgb = np.random.default_rng(9).integers(0, 256, (64, 64, 3), dtype=np.uint8)
+    exact = np.round(PI.xyz_map_rgb(M, PI.source_to_xyz(2.2), rgb / 255.0) * 255).astype(int)
+    for flags in (0, ImageCms.Flags.NOOPTIMIZE):                          # unlike a table profile: no need to switch optimisation off
+        t = ImageCms.buildTransform(ImageCms.ImageCmsProfile(p), ImageCms.createProfile("sRGB"), "RGB", "RGB",
+                                    renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC, flags=flags)
+        assert np.abs(np.asarray(ImageCms.applyTransform(Image.fromarray(rgb), t)).astype(int) - exact).max() <= 1
+    lut = PI.xyz_map_lut(M, PI.source_to_xyz(2.2), 65)                    # the sampled form used for device link and .cube
+    assert np.abs(PI.apply_lut(lut, rgb / 255.0) * 255 - exact).mean() < 0.3
+
+
 def test_patch_order():
     names = ["tile_16_10_2", "tile_16_9_30", "10", "9", "zeta", "alpha"]
     assert sorted(names, key=PI.patch_sort_key) == ["9", "10", "tile_16_9_30", "tile_16_10_2", "alpha", "zeta"]
@@ -152,4 +181,12 @@ def test_pyramid_fit_and_evaluation(tmp_path):
     with open(tmp_path / "ge_patches.csv") as f:
         rows = list(csv.DictReader(f))
     assert rows and all(float(r["region_dE00"]) < 0.2 * float(r["region_dE00_before"]) for r in rows)
+    # the same data with a linear map in XYZ instead of the cube
+    out = run("fit_pyr.py", "--src", tmp_path / "src_pyr", "--tgt", tmp_path / "tgt_pyr", "--level", 0, "--robust", 0, 2.5,
+              "--group-regex", "none", "--holdout", 0.25, "--out", tmp_path / "xyz", "--name", "SRC", "--model", "xyz")
+    with open(tmp_path / "xyz_tuning.csv") as f:
+        tuning = list(csv.DictReader(f))
+    assert len(tuning) == 2 and tuning[0]["model"] == "xyz" and min(float(r["region_dE00"]) for r in tuning) < 1.0, out[-600:]
+    assert np.loadtxt(tmp_path / "xyz_xyz3x3.txt").shape == (3, 3) and np.load(tmp_path / "xyz_lut.npy").shape == (65, 65, 65, 3)
+    assert all(os.path.exists(tmp_path / f"xyz{e}") for e in ("_matrix.icc", "_devicelink.icc", "_input.icc", ".cube"))
 

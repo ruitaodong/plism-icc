@@ -6,16 +6,20 @@ Shared library of the repository.
   fit_lut, apply_lut               weighted affine map plus a 3D lattice (default 33^3) on its residual,
                                    with a smoothness penalty; where there is no data the lattice falls
                                    back smoothly to the affine map
+  source_to_xyz, fit_xyz_matrix,   the alternative model: a fixed step source RGB -> XYZ, then one fitted
+  xyz_map_lut                      3x3 matrix in XYZ; sampled to a LUT for the common outputs
   srgb_decode, srgb_encode, xyz_to_lab, srgb_to_lab_d50, delta_e00
   write_devicelink                 ICC v2.4 device link, RGB(source) -> RGB(target), A2B0 lut16
   write_input_profile              ICC v2.4 input profile, RGB(source) -> Lab, built so that converting to
                                    sRGB reproduces the target (target treated as sRGB)
   write_cube, write_profiles       the same LUT as .cube; all outputs of one fit
+  write_matrix_profile             ICC v2.4 matrix/TRC input profile: decoding curve + 3x3, no table
   build_icc, tag_*                 ICC building blocks for the other profile writers
 
 Requires numpy and scipy; scikit-image for delta_e00, h5py for patch_ids.
 """
 import datetime
+import os
 import struct
 
 import numpy as np
@@ -181,6 +185,57 @@ def delta_e00(a_rgb, b_rgb):
 
 
 # ----------------------------------------------------------------------------
+# Linear map in XYZ (alternative to the lattice)
+#   source RGB --[fixed: vendor profile, or decoding curve + sRGB primaries]--> XYZ --[M, 3x3]--> XYZ
+#   target RGB is treated as sRGB, as everywhere else. Only M is fitted.
+# ----------------------------------------------------------------------------
+def decoding_curve(gamma):
+    """'srgb' or a gamma value -> function from encoded values (0..1) to linear light."""
+    if str(gamma).lower() == "srgb":
+        return srgb_decode
+    g = float(gamma)
+    return lambda c: np.clip(c, 0, 1) ** g
+
+
+def source_to_xyz(gamma="srgb", icc=None):
+    """The fixed step source RGB (0..1) -> XYZ (D50, white Y = 1), as a function of (..., 3) arrays.
+    icc: an RGB -> XYZ input profile with a lut16 table, e.g. the scanner's vendor profile; otherwise the
+    decoding curve `gamma` followed by the sRGB primaries (their choice does not matter: M absorbs it)."""
+    if icc:
+        from wsi_xyz import ICCLut16
+        return ICCLut16(icc)
+    dec = decoding_curve(gamma)
+    return lambda rgb: dec(np.asarray(rgb, np.float64)) @ M_SRGB_D50.T
+
+
+def fit_xyz_matrix(X, Y, w=None, max_n=300_000, seed=0):
+    """M (3x3) with XYZ_target = M @ XYZ_source, by weighted least squares on Lab differences.
+    X, Y: (N, 3) XYZ of source and target; w: (N,) weights. More than max_n samples: a seeded random subset."""
+    from scipy.optimize import least_squares
+    w = np.ones(len(X)) if w is None else np.asarray(w, np.float64)
+    keep = np.flatnonzero(w > 0)
+    if len(keep) > max_n:
+        keep = np.random.default_rng(seed).choice(keep, max_n, replace=False)
+    X, Y, sw = X[keep], Y[keep], np.sqrt(w[keep] / w[keep].sum())[:, None]
+    q0 = np.linalg.lstsq(X * sw, Y * sw, rcond=None)[0]                 # row form: Y ~ X @ q
+    lab_y = xyz_to_lab(np.clip(Y, 1e-9, None))
+    q = least_squares(lambda q: (sw * (xyz_to_lab(np.clip(X @ q.reshape(3, 3), 1e-9, None)) - lab_y)).ravel(), q0.ravel()).x
+    return q.reshape(3, 3).T
+
+
+def xyz_map_rgb(M, to_xyz, rgb):
+    """The model applied to source RGB (0..1): fixed step, M, then XYZ -> sRGB (clipped)."""
+    return srgb_encode(np.clip(to_xyz(rgb) @ M.T, 0, None) @ np.linalg.inv(M_SRGB_D50).T)
+
+
+def xyz_map_lut(M, to_xyz, g=33):
+    """The model sampled on a g^3 lattice -> LUT (g, g, g, 3) indexed [r, g, b], like fit_lut."""
+    ax = np.linspace(0, 1, g)
+    grid = np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1).reshape(-1, 3)
+    return xyz_map_rgb(M, to_xyz, grid).reshape(g, g, g, 3)
+
+
+# ----------------------------------------------------------------------------
 # ICC writing (v2.4, lut16Type)
 # ----------------------------------------------------------------------------
 def s15f16(v):
@@ -270,6 +325,47 @@ def write_input_profile(path, lut, src, tgt=TARGET_NAME, cprt=COPYRIGHT):
         (b"wtpt", tag_xyz(D50)),
         (b"A2B0", tag_lut16(np.round(enc).astype(np.uint16))),
     ]))
+
+
+def write_matrix_profile(path, M, gamma, src, tgt=TARGET_NAME, cprt=COPYRIGHT):
+    """ICC v2.4 matrix/TRC input profile for the linear map: source RGB -> decoding curve -> 3x3 -> XYZ.
+    No table: the profile is the model itself, and converting to sRGB reproduces the target."""
+    colorants = M @ M_SRGB_D50                                           # columns: XYZ of source R, G, B
+    curve = np.round(decoding_curve(gamma)(np.linspace(0, 1, 1024)) * 65535).astype(">u2").tobytes()
+    trc = b"curv" + b"\0" * 4 + struct.pack(">I", 1024) + curve
+    write_bytes(path, build_icc(b"scnr", b"RGB ", b"XYZ ", [
+        (b"desc", tag_desc(f"{src} scanner, characterized to {tgt} as sRGB (curve + 3x3 matrix)")),
+        (b"cprt", tag_text(cprt)),
+        (b"wtpt", tag_xyz(D50)),
+        (b"rXYZ", tag_xyz(colorants[:, 0])), (b"gXYZ", tag_xyz(colorants[:, 1])), (b"bXYZ", tag_xyz(colorants[:, 2])),
+        (b"rTRC", trc), (b"gTRC", trc), (b"bTRC", trc),
+    ]))
+
+
+def add_model_args(ap):
+    """Command-line options shared by the fitting tools for the choice of model."""
+    ap.add_argument("--model", choices=["lut", "xyz"], default="lut",
+                    help="lut (default): affine + lattice cube. xyz: one 3x3 matrix in XYZ after a fixed source RGB -> XYZ step "
+                         "(--src-icc or --src-gamma); 9 numbers instead of a cube")
+    ap.add_argument("--src-gamma", default="srgb",
+                    help="--model xyz: decoding curve of the source pixels, 'srgb' (default) or a gamma value such as 2.2")
+    ap.add_argument("--src-icc", help="--model xyz: RGB -> XYZ input profile of the source (lut16 table, e.g. the scanner's "
+                                      "vendor profile) used instead of --src-gamma")
+
+
+def write_xyz_outputs(prefix, M, args, lut, src, title, tgt=TARGET_NAME, cprt=COPYRIGHT):
+    """Outputs of an --model xyz fit: <prefix>_xyz3x3.txt, the model sampled as a LUT in the usual four files,
+    and <prefix>_matrix.icc when the source step is a curve. Returns the list of files."""
+    step = f"input profile {os.path.basename(args.src_icc)}" if args.src_icc else f"decoding curve {args.src_gamma} + sRGB primaries"
+    with open(prefix + "_xyz3x3.txt", "w") as f:
+        f.write(f"# XYZ_target = M @ XYZ_source (D50, white Y = 1); source RGB -> XYZ: {step}; target treated as sRGB\n")
+        f.write("\n".join(" ".join(f"{v: .6f}" for v in row) for row in M) + "\n")
+    write_profiles(prefix, lut, src, title, tgt, cprt)
+    files = [prefix + e for e in ("_xyz3x3.txt", "_devicelink.icc", "_input.icc", ".cube", "_lut.npy")]
+    if not args.src_icc:
+        write_matrix_profile(prefix + "_matrix.icc", M, args.src_gamma, src, tgt, cprt)
+        files.insert(1, prefix + "_matrix.icc")
+    return files
 
 
 def add_profile_args(ap):

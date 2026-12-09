@@ -21,6 +21,16 @@ Method (same as fit_blur.py)
   curvature (second differences, zero for affine maps -> --lam penalises non-linearity only; give a
   ridge --lam0 such as 1e-4 so unsupported colours fall back to the affine base). Histograms are cached
   in --bins-dir and reused when the same files/level/sigma/stride/bits/split are requested again.
+Model (--model)
+  lut (default)   the affine + lattice cube described above.
+  xyz             a linear map instead of the cube:
+                    source RGB --[fixed step]--> XYZ --[M, 3x3, fitted]--> XYZ;  target treated as sRGB
+                  Fixed step: --src-icc, the source's RGB -> XYZ input profile (lut16, e.g. the scanner's
+                  vendor profile), or else --src-gamma ('srgb' or a gamma value such as 2.2) followed by
+                  the sRGB primaries. M is fitted on the same joint histogram by least squares on Lab
+                  differences, with the same Tukey reweighting (--robust; its scale is then in dE76).
+                  --lam, --lam0 and --penalty do not apply. Nine numbers: the map cannot bend to follow
+                  noise, and it stays predictable for colors the data do not cover.
 Hold-out (--holdout 0.15)
   Whole SLIDES are kept out of fitting (slide id from the file name, --group-regex, default
   'SL\\d+'), added in a seeded random order until --holdout of the patches is reached; the split
@@ -36,11 +46,15 @@ Hold-out (--holdout 0.15)
   The best combination by --select is refit on ALL patches (train + hold-out) unless --no-refit.
 Outputs
   <out>_devicelink.icc, <out>_input.icc, <out>.cube, <out>_lut.npy, <out>_tuning.csv, <out>_split.csv
+  --model xyz: the same files hold the matrix model sampled at --lut-size (default 65), so the apply
+  and evaluation tools work unchanged; plus <out>_xyz3x3.txt (the matrix) and, with --src-gamma,
+  <out>_matrix.icc: a matrix/TRC input profile that is the model itself (curve + 3x3, no table).
   With --model-plugin (see model_eval.py, model_plugin_template.py): every candidate is also scored
   through your segmentation/classification models on the hold-out tiles (agreement of mapped source
   vs target outputs), with raw and ceiling references in <out>_model_reference.csv.
 
-Requires fit_blur.py, plism_icc.py, apply_icc_patch.py and model_eval.py next to this script; numpy, scipy, tifffile.
+Requires fit_blur.py, plism_icc.py, apply_icc_patch.py and model_eval.py (wsi_xyz.py for --src-icc) next to this
+script; numpy, scipy, tifffile.
 """
 import argparse
 import csv
@@ -283,7 +297,8 @@ def main():
     ap.add_argument("--robust", type=float, nargs="+", default=[2.5], help="Tukey c values (0 = off)")
     ap.add_argument("--iters", type=int, default=4)
     ap.add_argument("--lam", type=float, nargs="+", default=[3e-4], help="lattice smoothness values")
-    ap.add_argument("--lut-size", type=int, default=33)
+    ap.add_argument("--lut-size", type=int, default=None, help="lattice nodes per axis (default 33; 65 for --model xyz, where the "
+                                                              "LUT is only a sampling of the matrix model)")
     ap.add_argument("--penalty", choices=["slope", "curvature"], default="slope",
                     help="slope (default): first differences of the lattice residual; curvature: second differences, "
                          "penalises non-linearity only (use with --lam0)")
@@ -309,7 +324,23 @@ def main():
     ap.add_argument("--out", required=True, help="output prefix")
     ap.add_argument("--name", default="SRC", help="source device name used in the ICC descriptions")
     PI.add_profile_args(ap)
+    PI.add_model_args(ap)
     args = ap.parse_args()
+    xyz = args.model == "xyz"
+    args.lut_size = args.lut_size or (65 if xyz else 33)
+    to_xyz = PI.source_to_xyz(args.src_gamma, args.src_icc) if xyz else None
+    # model settings to try for every (sigma, robust): the lattice has smoothness settings, the matrix has none
+    grid = [dict(model="xyz")] if xyz else [dict(lam=l1, lam0=l0, penalty=args.penalty) for l1 in args.lam for l0 in args.lam0]
+    label = lambda g: "3x3 matrix in XYZ" if xyz else f"lam {g['lam']:g}, lam0 {g['lam0']:g} ({g['penalty']})"
+
+    def fit_model(bins, c, g):
+        """-> (LUT, matrix or None, robust history); the matrix model is sampled to a LUT for scoring and output."""
+        iters = args.iters if c > 0 else 0
+        if xyz:
+            M, _, hist = FB.robust_fit_xyz(bins, to_xyz, c, iters)
+            return PI.xyz_map_lut(M, to_xyz, args.lut_size), M, hist
+        lut, _, hist = FB.robust_fit(bins, args.lut_size, g["lam"], c, iters, g["penalty"], g["lam0"])
+        return lut, None, hist
 
     S, T = list_files(args.src), list_files(args.tgt)
     names = sorted(set(S) & set(T))
@@ -364,10 +395,10 @@ def main():
     for s in args.sigma:
         btr = cached_bins(args, pairs, train, s, "train")
         for c in args.robust:
-            for lam, lam0 in [(l1, l0) for l1 in args.lam for l0 in args.lam0]:
-                print(f"fit sigma {s:g}, robust {c:g}, lam {lam:g}, lam0 {lam0:g} ({args.penalty})", flush=True)
-                lut, w, hist = FB.robust_fit(btr, args.lut_size, lam, c, args.iters if c > 0 else 0, args.penalty, lam0)
-                row = dict(sigma=s, robust=c, lam=lam, lam0=lam0, penalty=args.penalty, rejected=hist[-1][1] if hist else 0.0)
+            for g in grid:
+                print(f"fit sigma {s:g}, robust {c:g}, {label(g)}", flush=True)
+                lut, M, hist = fit_model(btr, c, g)
+                row = dict(sigma=s, robust=c, **g, rejected=hist[-1][1] if hist else 0.0)
                 if H:
                     table = lut_table(lut)
                     row.update(H.score(table))
@@ -381,23 +412,27 @@ def main():
                     import model_eval as _M
                     select = args.select or next((m for m in _M.DEFAULT_SELECT if m in row), "region_dE00")
                     if H and select not in row:
-                        sys.exit(f"--select {select}: not available; choose from {sorted(k for k in row if k not in ('sigma', 'robust', 'lam', 'lam0', 'penalty'))}")
+                        sys.exit(f"--select {select}: not available; choose from {sorted(k for k in row if k not in ('sigma', 'robust', 'lam', 'lam0', 'penalty', 'model'))}")
                 key = select_key(row, select) if H else 0
                 if best is None or key < best[0]:
-                    best = (key, row, lut)
+                    best = (key, row, lut, M, g)
     with open(args.out + "_tuning.csv", "w", newline="") as fcsv:
         wr = csv.DictWriter(fcsv, fieldnames=list(rows[0].keys())); wr.writeheader(); wr.writerows(rows)
-    _, brow, lut = best
-    print(f"selected by {select}: sigma {brow['sigma']:g}, robust {brow['robust']:g}, lam {brow['lam']:g}, lam0 {brow['lam0']:g} ({args.penalty})")
+    _, brow, lut, M, g = best
+    print(f"selected by {select}: sigma {brow['sigma']:g}, robust {brow['robust']:g}, {label(g)}")
     if hold and not args.no_refit:
         print("refitting the selected settings on all patches (train + hold-out)")
         ball = FB.reduce_bins([cached_bins(args, pairs, train, brow["sigma"], "train"),
                                cached_bins(args, pairs, hold, brow["sigma"], "holdout")])
-        lut, _, _ = FB.robust_fit(ball, args.lut_size, brow["lam"], brow["robust"], args.iters if brow["robust"] > 0 else 0,
-                                  args.penalty, brow["lam0"])
-    PI.write_profiles(args.out, lut, args.name, f"{args.name} to target (level {args.level}, sigma {brow['sigma']:g})",
-                      args.target_name, args.copyright)
-    print(f"wrote {args.out}_devicelink.icc, {args.out}_input.icc, {args.out}.cube, {args.out}_lut.npy, {args.out}_tuning.csv")
+        lut, M, _ = fit_model(ball, brow["robust"], g)
+    title = f"{args.name} to target (level {args.level}, sigma {brow['sigma']:g})"
+    if xyz:
+        print("M (XYZ_target = M @ XYZ_source) =\n" + "\n".join("  " + " ".join(f"{v: .5f}" for v in r) for r in M))
+        files = PI.write_xyz_outputs(args.out, M, args, lut, args.name, title, args.target_name, args.copyright)
+    else:
+        PI.write_profiles(args.out, lut, args.name, title, args.target_name, args.copyright)
+        files = [args.out + e for e in ("_devicelink.icc", "_input.icc", ".cube", "_lut.npy")]
+    print(f"wrote {', '.join(files)}, {args.out}_tuning.csv")
 
 
 if __name__ == "__main__":

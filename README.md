@@ -80,7 +80,10 @@ not copied into this repository.
 3. **Fit.** `fit_pyr.py` takes both pyramid sets at one level, applies an optional extra Gaussian
    blur to both sides (so focus and small registration differences matter less), accumulates a
    joint (source, target) color histogram, and fits an affine + 33^3 lattice with Tukey
-   reweighting against outliers (dust, folds, pen, residual misregistration).
+   reweighting against outliers (dust, folds, pen, residual misregistration). With `--model xyz`
+   it fits a linear map instead of the cube: source RGB -> XYZ by a fixed step (the source's
+   vendor profile with `--src-icc`, or a decoding curve with `--src-gamma`), then one 3x3 matrix
+   in XYZ, with the same reweighting.
 4. **Tune.** Candidate settings (extra blur, robust strength, lattice smoothness) are scored on
    held-out slides, never held-out pixels or patches of a training slide. The best setting is
    refit on all data.
@@ -98,10 +101,10 @@ not copied into this repository.
 | File | Purpose |
 |------|---------|
 | `h5_pyramid.py` | Patch HDF5 -> pyramidal TIFF per patch (L1 = 1/2, L2 = 1/4, ...; level 0 is not stored). Gaussian + 2x2 reduce in linear light; uint8/uint16/float16/float32; top-level pages (default, OpenSlide-readable) or SubIFDs; `--only N` writes a single level. Metadata (equivalent blur, sampling grid) in the ImageDescription. |
-| `fit_pyr.py` | Main fitting tool: source/target pyramid lists at `--level`, extra `--sigma` grid, `--robust` and `--lam` grids, lattice penalty (`--penalty slope` default, or `curvature` with a ridge `--lam0`), slide-level hold-out (`--group-regex`, or your own `--train-list` / `--test-list`), cached histograms, tuning table, optional `--model-plugin`, profile output. |
+| `fit_pyr.py` | Main fitting tool: source/target pyramid lists at `--level`, extra `--sigma` grid, `--robust` and `--lam` grids, lattice penalty (`--penalty slope` default, or `curvature` with a ridge `--lam0`), `--model xyz` for a 3x3 matrix in XYZ instead of the cube, slide-level hold-out (`--group-regex`, or your own `--train-list` / `--test-list`), cached histograms, tuning table, optional `--model-plugin`, profile output. |
 | `model_eval.py` | Scores candidate profiles through your own segmentation/classification models (agreement of outputs on mapped source vs target tiles, with raw and ceiling references). Used by `fit_pyr.py --model-plugin`. |
 | `model_plugin_template.py` | Template plugin (PyTorch, ONNX variant in comments): `TILE`, `load()`, `predict()` returning probabilities and optional features. |
-| `fit_blur.py` | Same fit directly from two patch HDF5 files, without pyramids or tuning. Saves/merges joint histograms (`--save-bins`, `--from-bins`, `--shard i/n`) for parallel extraction and refits. |
+| `fit_blur.py` | Same fit (cube or `--model xyz`) directly from two patch HDF5 files, without pyramids or tuning. Saves/merges joint histograms (`--save-bins`, `--from-bins`, `--shard i/n`) for parallel extraction and refits. |
 | `fit_correct.py` | Registration-based variant: per-patch and per-block alignment, block averaging, fit, correction of every source patch, before/after metrics and a comparison figure. |
 | `align_score.py` | Alignment score per patch (L* correlation before shift, best shift, after shift, overlap, texture, tissue) and optionally per block (`--grid N`). |
 | `apply_icc_patch.py` | Apply a device link to one image (PNG/TIFF/...); minimal, numpy + Pillow only. Also the device-link reader of the other tools: `apply(icc, rgb_uint8)`, `read_devicelink`, `tetrahedral`, `devicelink_table` (all 256^3 colors), `apply_table`. |
@@ -119,7 +122,7 @@ not copied into this repository.
 | `analysis/plism_wsi/` | Cropping PLISM fields from the original slides with OpenSlide (example boxes for `HRH` prostate). |
 | `plism_icc.py` | Shared library: patch listing, sRGB / Lab / dE00, lattice fit (`fit_lut`, `apply_lut`), ICC and `.cube` writers. |
 | `gdal/` | Whole-slide resampling to a target pixel size with GDAL command-line tools: `wld_warp.sh`, `svs_warp_icc.sh` (resample, then `tificc` with a device link), `resample-job.yaml` (the same as a Kubernetes job). |
-| `tests/` | Smoke tests on synthetic data: fit, robust fit, ICC writers against the readers and LittleCMS, the pipeline end to end. `python -m pytest tests -q` (about 40 s). |
+| `tests/` | Smoke tests on synthetic data: lattice fit, linear map in XYZ, robust fits, ICC writers against the readers and LittleCMS, the pipeline end to end with both models. `python -m pytest tests -q` (about 1 min). |
 
 Requirements: `pip install -r requirements.txt` (`numpy scipy scikit-image h5py tifffile imagecodecs
 pillow matplotlib`); optional per tool: `rasterio` (`apply_icc_rasterio.py`, `svs_scale_icc.py`),
@@ -162,6 +165,28 @@ Outputs of `fit_pyr.py`:
 | `<out>_tuning.csv` | Hold-out metrics for every candidate setting |
 | `<out>_split.csv` | Train / hold-out assignment of every patch |
 | `<out>_model_reference.csv` | Raw and ceiling references (with `--model-plugin`) |
+
+With `--model xyz` the fit is a linear map in XYZ instead of the cube:
+
+```bash
+# source decoded with its vendor profile (RGB -> XYZ, lut16), then one fitted 3x3
+python fit_pyr.py --src src_pyr --tgt tgt_pyr --level 1 --sigma 0 0.75 --robust 0 2.5 \
+                  --model xyz --src-icc GT450_v2.icc --out src_to_tgt_xyz --name SRC
+# no vendor profile: a decoding curve ('srgb' or a gamma value), then the 3x3
+python fit_pyr.py ... --model xyz --src-gamma 2.2 --out src_to_tgt_xyz --name SRC
+```
+
+| File | Description |
+|------|-------------|
+| `<out>_xyz3x3.txt` | The matrix M: XYZ(target) = M @ XYZ(source), D50, white Y = 1 |
+| `<out>_matrix.icc` | With `--src-gamma`: ICC v2.4 matrix/TRC input profile (decoding curve + 3x3, no table). It is the model itself; converting to sRGB reproduces the target within 1 level, also with LittleCMS's default (optimised) transform |
+| `<out>_devicelink.icc`, `<out>_input.icc`, `<out>.cube`, `<out>_lut.npy` | The model sampled on a 65^3 grid (`--lut-size`), in the same four forms as for the cube, so `grid_eval.py` and the apply tools work unchanged. The sampling is within 1-2 of 255 levels of the model for tissue colors and coarser for colors far from tissue (up to about 17 levels over random RGB) |
+
+The matrix has no smoothness settings (`--lam`, `--lam0`, `--penalty` are ignored); `--sigma` and
+`--robust` are tuned on the hold-out as for the cube. On PLISM-sm the matrix is as accurate as the
+cube (see "Profile-based bridge" below). Colors the training data do not span are still not
+determined by the data: there the matrix extrapolates linearly, where the cube falls back to its
+affine base.
 
 ### Evaluation metrics
 
