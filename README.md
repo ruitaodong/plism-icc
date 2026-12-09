@@ -114,7 +114,9 @@ not copied into this repository.
 | `analysis/plism_sm/sm_xyz_fit.py` | Fit the XYZ bridge on PLISM-sm (alignment, linear-light block means, soft-L1 dE00 fit of a 3x3, 15% hold-out and leave-one-stain-out), write ICC input profile and device link. |
 | `analysis/plism_wsi/` | Cropping PLISM fields from the original slides with OpenSlide (example boxes for `HRH` prostate). |
 | `plism_icc.py` | Core library (lattice fit, ICC/`.cube` writers, color utilities) and the original PLISM pipeline (`--local-dir` or streaming from Hugging Face). |
-| `extract_b4.py`, `run_extract_b4.sh`, `plism_extract_bins8.py`, `run_hrh.sh` | Earlier extraction helpers for PLISM block sums; kept for reproducibility. |
+| `run_hrh.sh` | Runs `plism_icc.py` for the `HRH` stain on a local copy of owkin/plism-dataset (checks the files, offers to download them). |
+| `data_prep/` | How the data subsets were made: `sample_tiles.py` and `extract300.sh` (release `300`), and earlier block-sum extraction (`extract_b4.py`, `run_extract_b4.sh`, `plism_extract_bins8.py`); kept for reproducibility. |
+| `gdal/` | Whole-slide resampling to a target pixel size with GDAL command-line tools: `wld_warp.sh`, `svs_warp_icc.sh` (resample, then `tificc` with a device link), `resample-job.yaml` (the same as a Kubernetes job). |
 
 Requirements: `numpy scipy scikit-image h5py tifffile pillow` (+ `imagecodecs` for float TIFF
 predictors, `rasterio` for `apply_icc_rasterio.py`, `huggingface_hub` for streaming PLISM,

@@ -53,8 +53,8 @@ To the redistributed tiles (release 300):
 
 - Subset only: 13 stains, two scanners (`GT450`, `P`), 300 of the 16,278 tile positions, the
   same 300 patch ids in all 26 files.
-- Selection: `sample_tiles.py` with seed 42, i.e. `random.Random(42).sample(...)` over the sorted
-  `tile_*` dataset names of a file, then sorted (`extract300.sh`). The tile names are the same in
+- Selection: `data_prep/sample_tiles.py` with seed 42, i.e. `random.Random(42).sample(...)` over the sorted
+  `tile_*` dataset names of a file, then sorted (`data_prep/extract300.sh`). The tile names are the same in
   every Owkin file, so every file gets the same ids.
 - Repackaged into one HDF5 file per stain and scanner (`<stain>_<scanner>_300.h5`), gzip level 9;
   file and dataset attributes copied.

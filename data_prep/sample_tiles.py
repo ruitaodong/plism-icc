@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-
+"""Copy a seeded random sample of N tile_* datasets from one PLISM .h5 into a new file (gzip 9, attributes kept).
+usage: python sample_tiles.py IN.h5 OUT.h5 N [seed]     (seed default 0; release "300" used N = 300, seed 42)"""
 import sys, random, h5py
 
 src, dst, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
