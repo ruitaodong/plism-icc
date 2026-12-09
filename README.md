@@ -177,61 +177,15 @@ Outputs of `fit_pyr.py`:
 
 ## Findings on PLISM
 
-**Registration (Owkin 224 px tiles).** Owkin's registered tiles are not pixel-aligned between
-scanners (PLISM's own PLISM-sm and PLISM-wsi tiles are aligned to a few pixels; see `PLISM_sm.md`
-and `PLISM_wsi.md`). For `HRH`, `P` is
-offset from `GT450` by a median of about (-20, -21) px (18 to 52 px, 10th-90th percentile),
-varying smoothly across the slide; there is no slide-wide rotation or scale. Fitting on
-misaligned pairs flattens contrast (dark colors pulled toward the middle); per-tile alignment
-and rejecting tiles with an aligned L* correlation below about 0.6 fix this at negligible cost
-(about 36 ms per tile, no colors lost). Robust reweighting does not compensate for dense
-misalignment, but helps once pairs are aligned.
+**Registration and scale (PLISM-sm).** The GT450 and P fields are aligned as published: lightness
+correlation 0.93, median shift 1 px, 97% of pairs above 0.6. The PNGs are on the `S60` pixel grid,
+about 0.219 um/px. See `PLISM_sm.md`.
 
-**Scanner shift across stains.** With 300 matched tiles per stain, `P` is darker than `GT450` by
-7.4 to 8.8 L* and more chromatic by +6.9 to +12.7 C* for every one of the 13 stains (tile-mean
-dE00 7.8 to 9.8); the chroma boost is larger for conditions without dehydration. The stains
-differ far more from each other (median GT450 L* from 41 for `HR` to 91 for `MY`) than the
-scanners do.
-
-**Generalization to unseen stains (leave-one-stain-out, region dE00 on the held-out stain):**
-
-| Model | Mean of 13 stains | Worst stain (`HR`) |
-|-------|-------------------|--------------------|
-| Affine (3x4) | 1.34 | 4.27 |
-| Root-polynomial, 2nd order | 1.34 | 4.72 |
-| **33^3 LUT, lambda 3e-4** | **1.23** | **3.54** |
-| 33^3 LUT, lambda 3e-3 / 3e-2 | 1.30 / 1.32 | 4.01 / 4.24 |
-| 33^3 LUT, lambda 3e-4, stain included in training | 1.02 | 1.70 |
-
-An unseen stain costs little when its colors lie within the training range, and a lot when they
-do not (`HR`, the very dark overnight Harris condition). Simpler or smoother models do not
-generalize better. Robustness comes from the color coverage of the training data. If the stain
-is known at application time, stain-specific profiles reduce the error further (held-out tiles:
-0.87 stain-specific vs 1.04 pooled vs 1.26 without that stain).
-
-**Affine vs full LUT (stains seen in training).** Fit on 80% of the 300 matched tiles of all 13
-stains, evaluated on the other 20% (region dE00): no mapping 8.95, affine 1.17, 33^3 LUT 1.04.
-The affine part does almost all of the work; the LUT's gain is concentrated in dark and dense
-staining (`HR` 2.58 -> 1.77, `LM` 1.69 -> 1.32, `GIV` 1.29 -> 0.94), while for `GIVH` and `GMH`
-the affine fit is marginally better (one pooled LUT bends slightly toward the dark stains).
-
-**Penalising non-linearity.** A curvature penalty (second differences of the lattice, zero for
-any affine map, plus a small ridge toward the affine base) makes the profile more affine but does
-not generalise better to unseen stains: leave-one-stain-out region dE00 1.25 / 1.30 / 1.34 for
-curvature weights 1e-4 / 1e-3 / 1e-2, against 1.23 for the default slope penalty. The non-linear
-part is signal (tone-curve bends at the dark and bright ends), not noise. The curvature penalty
-needs the ridge: without it, linear trends far from the data are undetermined.
-
-**Training resolution.** Share of held-out native-resolution PLISM pixels whose colors never occur
-in training data downsampled by:
-
-| Scanner | 1x | 2x | 4x | 8x |
-|---------|----|----|----|----|
-| GT450 | 0.00% | 0.05% | 2.8% | 16.6% |
-| P | 0.01% | 0.07% | 1.6% | 10.2% |
-
-Fit no more than 2x below the resolution at which the profile will be applied; beyond that, the
-darkest and most saturated pixel colors fall outside the data-supported part of the LUT.
+**GT450 -> P on PLISM-sm (15% hold-out, region dE00).** No mapping 8.80; 33^3 LUT 0.877 without and
+0.748 with robust weighting (c = 2, lambda 1e-4), which wins in 83% of the held-out groups and fixes
+the dark tail. Per stain the result ranges from 0.50 (`MY`) to 1.07 (`GV`); darker, low-contrast
+stains (`GV`, `LM`, `HR`, `GIV`) are hardest. A linear-light affine map (12 numbers) is as good:
+0.72 against 0.76 for the LUT in the same check (`profiles/plism_sm_affine/`).
 
 **Vendor profiles and pixel encodings (GT450, Philips UFS).**
 - PLISM's GT450 slides store gamma-2.2-encoded raw RGB (SVS header `Gamma = 2.2`) and embed the
@@ -266,6 +220,13 @@ hides this. See `PLISM_wsi.md`.
   defocus and registration error), or average over blocks of a few micrometres. Blurring only
   the sharper image, to match the other, removes the target's extreme colors and makes the fit
   worse.
+- **Check registration before fitting.** Fitting on misaligned pairs flattens contrast (dark colors
+  are pulled toward the middle), and robust reweighting does not make up for dense misalignment.
+  Align per patch and leave out pairs whose aligned L* correlation is below about 0.6
+  (`align_score.py`).
+- **Fit close to the application resolution**, no more than about 2x below it. With stronger
+  downsampling the darkest and most saturated pixel colors no longer occur in the training data and
+  fall outside the data-supported part of the LUT.
 - **Use region-level metrics** to judge the color mapping and keep pixel-level metrics for the
   optics; validate on held-out slides, and for robustness on held-out groups (organ, staining
   batch), judging by the worst group.
