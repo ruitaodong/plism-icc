@@ -289,12 +289,15 @@ def srgb_encode(lin):
     return np.where(lin <= 0.0031308, 12.92 * lin, 1.055 * lin ** (1 / 2.4) - 0.055)
 
 
-def srgb_to_lab_d50(rgb):
-    xyz = srgb_decode(rgb) @ M_SRGB_D50.T / D50
-    e = 216 / 24389
-    f = np.where(xyz > e, np.cbrt(xyz), (24389 / 27 * xyz + 16) / 116)
+def xyz_to_lab(xyz, white=D50):
+    t = xyz / white
+    f = np.where(t > 216 / 24389, np.cbrt(t), (24389 / 27 * t + 16) / 116)
     return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]),
                      200 * (f[..., 1] - f[..., 2])], -1)
+
+
+def srgb_to_lab_d50(rgb):
+    return xyz_to_lab(srgb_decode(rgb) @ M_SRGB_D50.T)
 
 
 def delta_e00(a_rgb, b_rgb):
@@ -323,14 +326,17 @@ def tag_xyz(xyz):
     return b"XYZ " + b"\0" * 4 + b"".join(s15f16(v) for v in xyz)
 
 
-def tag_lut16(clut_u16, n_table=256):
-    """clut_u16: (g, g, g, 3) uint16, first input channel slowest."""
+def tag_lut16(clut_u16, n_table=256, curves_in=None, curves_out=None):
+    """lut16Type tag. clut_u16: (g, g, g, 3) uint16, first input channel slowest. curves_in / curves_out:
+    (3, n) arrays in 0..1; default: identity curves with n_table entries."""
     g = clut_u16.shape[0]
-    ident = np.round(np.linspace(0, 65535, n_table)).astype(">u2").tobytes()
+    ident = np.tile(np.linspace(0, 1, n_table), (3, 1))
+    cin, cout = (ident if c is None else np.asarray(c) for c in (curves_in, curves_out))
+    u16 = lambda a: np.clip(np.round(a * 65535), 0, 65535).astype(">u2").tobytes()
     matrix = b"".join(s15f16(v) for v in (1, 0, 0, 0, 1, 0, 0, 0, 1))
     return (b"mft2" + b"\0" * 4 + struct.pack(">BBBB", 3, 3, g, 0) + matrix
-            + struct.pack(">HH", n_table, n_table) + ident * 3
-            + clut_u16.astype(">u2").tobytes() + ident * 3)
+            + struct.pack(">HH", cin.shape[1], cout.shape[1]) + u16(cin)
+            + clut_u16.astype(">u2").tobytes() + u16(cout))
 
 
 def tag_pseq(entries):

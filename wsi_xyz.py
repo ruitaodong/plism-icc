@@ -12,18 +12,17 @@ Usage:
     python wsi_xyz.py gt450 gt450_tile.png --icc GT450_v2.icc
 """
 import argparse
+import os
 import struct
+import sys
 
 import numpy as np
-from PIL import Image
 from scipy.interpolate import RegularGridInterpolator
 
-D50 = np.array([0.9642, 1.0, 0.8249])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from plism_icc import D50, M_SRGB_D50 as SRGB_TO_XYZ_D50, srgb_decode as _srgb_decode, xyz_to_lab   # noqa: E402, F401
 
-# Linear sRGB -> XYZ, Bradford-adapted D65 -> D50 (the matrix in the standard sRGB ICC profile)
-SRGB_TO_XYZ_D50 = np.array([[0.4360747, 0.3850649, 0.1430804],
-                            [0.2225045, 0.7168786, 0.0606169],
-                            [0.0139322, 0.0971045, 0.7141733]])
+# SRGB_TO_XYZ_D50: linear sRGB -> XYZ, Bradford-adapted D65 -> D50 (the matrix in the standard sRGB ICC profile)
 # Linear sRGB -> XYZ with D65 white (plain CIE colorimetry, if you prefer D65)
 SRGB_TO_XYZ_D65 = np.array([[0.4124, 0.3576, 0.1805],
                             [0.2126, 0.7152, 0.0722],
@@ -32,8 +31,7 @@ SRGB_TO_XYZ_D65 = np.array([[0.4124, 0.3576, 0.1805],
 
 def srgb_decode(v):
     """sRGB code values (0-1) -> linear light (0-1)."""
-    v = np.asarray(v, dtype=np.float64)
-    return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+    return _srgb_decode(np.asarray(v, dtype=np.float64))
 
 
 def ufs_to_xyz(rgb8, white="D50"):
@@ -48,7 +46,8 @@ class ICCLut16:
     as in the GT450 Segue profiles. Applies input curves, 3D grid (trilinear), output curves."""
 
     def __init__(self, path, tag="A2B1"):  # A2B1 = media-relative colorimetric (same data as A2B0 in the Segue profiles)
-        d = open(path, "rb").read()
+        with open(path, "rb") as f:
+            d = f.read()
         if d[20:24] != b"XYZ ":
             raise ValueError("profile PCS is not XYZ")
         n = struct.unpack(">I", d[128:132])[0]
@@ -63,6 +62,8 @@ class ICCLut16:
         if t[:4] != b"mft2":
             raise ValueError(f"{tag} is {t[:4]!r}, expected lut16 'mft2'")
         nin, nout, g = t[8], t[9], t[10]
+        if nin != 3 or nout != 3:
+            raise ValueError(f"expected an RGB -> XYZ table, got {nin} -> {nout} channels")
         nI, nO = struct.unpack(">HH", t[48:52])
         p = 52
         u16 = lambda k: np.frombuffer(t, dtype=">u2", count=k, offset=p).astype(np.float64) / 65535.0
@@ -91,13 +92,8 @@ def gt450_to_xyz(rgb8, icc_path="GT450_v2.icc"):
     return ICCLut16(icc_path)(np.asarray(rgb8, dtype=np.float64) / 255.0)
 
 
-def xyz_to_lab(xyz, white=D50):
-    t = xyz / white
-    f = np.where(t > 216 / 24389, np.cbrt(t), (24389 / 27 * t + 16) / 116)
-    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
-
-
 if __name__ == "__main__":
+    from PIL import Image
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("scanner", choices=["ufs", "gt450"])
     ap.add_argument("image")

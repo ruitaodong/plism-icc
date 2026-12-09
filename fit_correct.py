@@ -21,20 +21,20 @@ Steps  :
      -> DIR/metrics.csv (pixel dE00, 50 px region dE00, contrast ratio vs P).
   7. --figure N: grid image of the first N patches (whole patch + full-res center crop).
 
-Requires plism_icc.py and align_score.py next to this script; numpy, scipy, scikit-image, h5py, pillow.
+Requires plism_icc.py, align_score.py and apply_icc_patch.py next to this script; numpy, scipy, scikit-image, h5py, pillow.
 """
 import argparse
 import csv
 import os
-import struct
 import sys
 
 import h5py
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import align_score as AS   # noqa: E402
-import plism_icc as PI     # noqa: E402
+import align_score as AS       # noqa: E402
+import apply_icc_patch as AP   # noqa: E402
+import plism_icc as PI         # noqa: E402
 
 QB = 7  # color bin resolution (bits per channel), as in plism_icc
 
@@ -82,48 +82,6 @@ def weighted_bins(x, y, w):
     sy = np.stack([np.bincount(inv, w * y[:, i]) for i in range(3)], 1)
     keep = c > 0
     return u[keep], c[keep], sx[keep], sy[keep]
-
-
-# ----------------------------------------------------------------------------- device link application
-def read_lut16(icc_path):
-    data = open(icc_path, "rb").read()
-    n = struct.unpack(">I", data[128:132])[0]
-    for i in range(n):
-        sig, off, size = struct.unpack(">4sII", data[132 + 12 * i:144 + 12 * i])
-        if sig == b"A2B0":
-            tag = data[off:off + size]
-            g = tag[10]
-            n_in, n_out = struct.unpack(">HH", tag[48:52])
-            a = np.frombuffer(tag[52:], dtype=">u2").astype(np.float64) / 65535.0
-            cin = a[:3 * n_in].reshape(3, n_in)
-            clut = a[3 * n_in:3 * n_in + g ** 3 * 3].reshape(g, g, g, 3)
-            cout = a[3 * n_in + g ** 3 * 3:3 * n_in + g ** 3 * 3 + 3 * n_out].reshape(3, n_out)
-            return cin, clut, cout
-    raise ValueError("no A2B0 tag")
-
-
-def table_from_devicelink(icc_path):
-    """Full 256^3 RGB lookup table, tetrahedral interpolation (what LittleCMS does)."""
-    cin, clut, cout = read_lut16(icc_path)
-    g = clut.shape[0]; flat = clut.reshape(-1, 3); stride = np.array([g * g, g, 1])
-    curve = lambda x, c: np.stack([np.interp(x[:, k], np.linspace(0, 1, c.shape[1]), c[k]) for k in range(3)], 1)
-    table = np.empty((256 ** 3, 3), np.uint8)
-    gg, bb = np.meshgrid(np.arange(256), np.arange(256), indexing="ij")
-    for r in range(256):
-        x = curve(np.stack([np.full(65536, r), gg.ravel(), bb.ravel()], 1) / 255.0, cin)
-        p = np.clip(x, 0, 1) * (g - 1); i0 = np.minimum(np.floor(p).astype(np.int64), g - 2); f = p - i0
-        order = np.argsort(-f, axis=1); fs = np.take_along_axis(f, order, axis=1)
-        idx = i0 @ stride; y = (1 - fs[:, 0:1]) * flat[idx]
-        for k in range(3):
-            idx = idx + stride[order[:, k]]
-            y += (fs[:, k:k + 1] - (fs[:, k + 1:k + 2] if k < 2 else 0)) * flat[idx]
-        table[r * 65536:(r + 1) * 65536] = np.clip(np.round(curve(y, cout) * 255), 0, 255)
-    return table
-
-
-def apply_table(table, rgb):
-    key = (rgb[..., 0].astype(np.uint32) << 16) | (rgb[..., 1].astype(np.uint32) << 8) | rgb[..., 2]
-    return table[key]
 
 
 # ----------------------------------------------------------------------------- evaluation
@@ -193,7 +151,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     fs, fp = h5py.File(args.src, "r"), h5py.File(args.p, "r")
-    ids = sorted(AS.tile_ids(fs) & AS.tile_ids(fp), key=AS.sort_key)
+    ids = sorted(PI.patch_ids(fs) & PI.patch_ids(fp), key=PI.patch_sort_key)
     print(f"{len(ids)} patch pairs", flush=True)
 
     # 1-3: register and accumulate bins (keep registered crops only if we will evaluate)
@@ -236,17 +194,17 @@ def main():
         return
 
     # 6: correct + evaluate
-    table = table_from_devicelink(base + "_devicelink.icc")
+    table = AP.devicelink_table(base + "_devicelink.icc")
     cor_path = os.path.join(args.out, f"{name}_corrected_to_P.h5")
     rows = {}
     with h5py.File(cor_path, "w") as fc:
         for pid in reg:
             src, p = fs[pid][()], fp[pid][()]
-            fc.create_dataset(pid, data=apply_table(table, src), compression="gzip",
+            fc.create_dataset(pid, data=AP.apply_table(table, src), compression="gzip",
                               chunks=(min(256, src.shape[0]), min(256, src.shape[1]), 3))
             pc = crops(src, p, reg[pid])
             # corrected crops = table applied to the same registered SRC crops
-            rows[pid] = metrics([g for g, _ in pc], [apply_table(table, g) for g, _ in pc], [q for _, q in pc])
+            rows[pid] = metrics([g for g, _ in pc], [AP.apply_table(table, g) for g, _ in pc], [q for _, q in pc])
     keys = list(next(iter(rows.values())).keys())
     with open(os.path.join(args.out, "metrics.csv"), "w", newline="") as f:
         w = csv.writer(f); w.writerow(["patch_id"] + keys)

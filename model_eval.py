@@ -37,10 +37,15 @@ Two reference rows are reported once:
   uncertain maps, so it rewards confidence rather than agreement.
 """
 import importlib.util
+import os
 import sys
 
 import numpy as np
 from scipy import ndimage
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apply_icc_patch as AP   # noqa: E402
+import plism_icc as PI         # noqa: E402
 
 HIGHER = {"seg_dice", "seg_tol_dice", "cls_agree", "cls_kappa", "feat_cos", "feat_top1"}
 LOWER = {"seg_abs_dp", "seg_area_mae", "cls_abs_dp", "cls_wass"}
@@ -58,21 +63,12 @@ def load_plugin(path):
     return mod
 
 
-def _dec(c):
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-
-
-def _enc(l):
-    l = np.clip(l, 0, 1)
-    return np.where(l <= 0.0031308, 12.92 * l, 1.055 * l ** (1 / 2.4) - 0.055)
-
-
 def degrade(tile_u8, shift=1, sigma=1.0):
     """Target tile shifted by `shift` px (wrapping around the edges) and blurred in linear light: the 'ceiling' reference."""
-    lin = _dec(tile_u8 / 255.0)
+    lin = PI.srgb_decode(tile_u8 / 255.0)
     lin = np.roll(lin, (shift, shift), axis=(0, 1))
     lin = np.stack([ndimage.gaussian_filter(lin[..., k], sigma) for k in range(3)], -1)
-    return np.round(_enc(lin) * 255).astype(np.uint8)
+    return np.round(PI.srgb_encode(lin) * 255).astype(np.uint8)
 
 
 def cut_tiles(img, T):
@@ -114,9 +110,7 @@ class ModelEval:
         return {k: np.concatenate(v) for k, v in outs.items()}
 
     def score(self, table):
-        s = self.src
-        key = (s[..., 0].astype(np.uint32) << 16) | (s[..., 1].astype(np.uint32) << 8) | s[..., 2]
-        m = self._metrics(self._predict(table[key]))
+        m = self._metrics(self._predict(AP.apply_table(table, self.src)))
         for k in MAIN:
             if k in m and k in self.ref["raw"]:
                 d = self.ref["ceiling"][k] - self.ref["raw"][k]

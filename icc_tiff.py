@@ -22,8 +22,8 @@ usage:
 - uint8 and uint16 RGB, or float RGB in 0..1 (sRGB-encoded, or linear light if the h5_pyramid
   metadata says so). Pixels are converted with tetrahedral interpolation of the profile's table,
   matching LittleCMS without precalculation (tificc -c0 -l ...).
-Requires numpy, tifffile (+ imagecodecs for float predictors); apply_icc_patch.py, relayout_tiff.py
-next to this script.
+Requires numpy, scipy, tifffile (+ imagecodecs for float predictors); apply_icc_patch.py, relayout_tiff.py
+and plism_icc.py next to this script.
 """
 import json
 import os
@@ -32,19 +32,11 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import apply_icc_patch as AP   # noqa: E402
-import relayout_tiff as RT     # noqa: E402
+import apply_icc_patch as AP                                      # noqa: E402
+import relayout_tiff as RT                                        # noqa: E402
+from plism_icc import srgb_decode as dec, srgb_encode as enc      # noqa: E402
 
 PREFIX = "h5_pyramid"
-
-
-def dec(c):
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-
-
-def enc(l):
-    l = np.clip(l, 0, 1)
-    return np.where(l <= 0.0031308, 12.92 * l, 1.055 * l ** (1 / 2.4) - 0.055)
 
 
 class DeviceLink:

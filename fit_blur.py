@@ -43,36 +43,14 @@ FIT_BITS = 7   # source-color bins used for the lattice fit (as in plism_icc)
 
 
 # ----------------------------------------------------------------------------- image side
-def dec(c):
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-
-
-def enc(l):
-    l = np.clip(l, 0, 1)
-    return np.where(l <= 0.0031308, 12.92 * l, 1.055 * l ** (1 / 2.4) - 0.055)
-
-
 def blur(rgb_u8, sigma):
     """Gaussian blur in linear light; returns encoded RGB float32 in [0, 1]."""
     c = rgb_u8.astype(np.float32) / 255.0
     if sigma <= 0:
         return c
-    lin = dec(c).astype(np.float32)
+    lin = PI.srgb_decode(c).astype(np.float32)
     out = np.stack([ndimage.gaussian_filter(lin[..., k], sigma, mode="reflect") for k in range(3)], -1)
-    return enc(out).astype(np.float32)
-
-
-def patch_ids(h5):
-    return {k for k, v in h5.items() if isinstance(v, h5py.Dataset) and v.ndim == 3 and v.shape[-1] == 3}
-
-
-def sort_key(k):
-    if k.isdigit():
-        return (0, int(k), "")
-    parts = k.split("_")[1:]
-    if parts and all(p.isdigit() for p in parts):
-        return (1, tuple(int(p) for p in parts), "")
-    return (2, (), k)
+    return PI.srgb_encode(out).astype(np.float32)
 
 
 # ----------------------------------------------------------------------------- joint histogram
@@ -199,7 +177,7 @@ def main():
         i, n = (int(v) for v in args.shard.split("/"))
         parts, done = [], 0
         with h5py.File(args.src, "r") as fs, h5py.File(args.tgt, "r") as ft:
-            ids = sorted(patch_ids(fs) & patch_ids(ft), key=sort_key)[i - 1::n]
+            ids = sorted(PI.patch_ids(fs) & PI.patch_ids(ft), key=PI.patch_sort_key)[i - 1::n]
             for k, pid in enumerate(ids, 1):
                 a, t = fs[pid][()], ft[pid][()]
                 if a.shape != t.shape:

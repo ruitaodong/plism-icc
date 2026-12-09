@@ -9,14 +9,15 @@ usage:
 
 Inputs: pyramid TIFFs from h5_pyramid.py (matched by file name), the device link from fit_pyr.py and
 its <out>_split.csv (patches marked "holdout" are scored). Applies the profile exactly as LittleCMS
-does (fit_correct.table_from_devicelink).
+does (apply_icc_patch.devicelink_table).
 Outputs:
   <out>_patches.csv   per hold-out patch: slide, region_dE00 before/after, pixel_dE00, contrast, dark1
   <out>_grid.png      rows = N random + N worst (by region dE00 after mapping); columns = source,
                       transformed, reference, region dE00 map (transformed vs reference), 1:1 crops
 Metrics as in fit_pyr.py: region_dE00 = CIEDE2000 of linear-light region means (--region px),
 pixel_dE00 on a random pixel sample, contrast = median ratio of local L* std, dark1 = L* difference
-of the darkest 1%. Requires fit_pyr.py, fit_correct.py, plism_icc.py next to this script.
+of the darkest 1%. Requires fit_pyr.py, apply_icc_patch.py, plism_icc.py next to this script; numpy, pillow,
+matplotlib (colour map of the error image).
 """
 import argparse
 import csv
@@ -27,24 +28,15 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fit_correct as FC   # noqa: E402
-import fit_pyr as FP       # noqa: E402
-import plism_icc as P      # noqa: E402
-
-
-def dec(c):
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-
-
-def enc(l):
-    l = np.clip(l, 0, 1)
-    return np.where(l <= 0.0031308, 12.92 * l, 1.055 * l ** (1 / 2.4) - 0.055)
+import apply_icc_patch as AP   # noqa: E402
+import fit_pyr as FP           # noqa: E402
+import plism_icc as P          # noqa: E402
 
 
 def region_means(img, R):
     x = img / 255.0
     H, W = (x.shape[0] // R) * R, (x.shape[1] // R) * R
-    m = enc(dec(x[:H, :W]).reshape(H // R, R, W // R, R, 3).mean((1, 3)))
+    m = P.srgb_encode(P.srgb_decode(x[:H, :W]).reshape(H // R, R, W // R, R, 3).mean((1, 3)))
     s = P.srgb_to_lab_d50(x[:H, :W])[..., 0].reshape(H // R, R, W // R, R).std((1, 3))
     return m, s
 
@@ -76,12 +68,13 @@ def main():
     args = ap.parse_args()
 
     S, R = FP.list_files(args.src), FP.list_files(args.ref)
-    split = {r["patch"]: r for r in csv.DictReader(open(args.split))}
+    with open(args.split) as fh:
+        split = {r["patch"]: r for r in csv.DictReader(fh)}
     names = sorted(n for n, r in split.items() if r["set"] == "holdout" and n in S and n in R)
     print(f"{len(names)} hold-out patches with source and reference images")
     if not names:
         sys.exit("no hold-out patches found: check --split and the file names in --src/--ref")
-    table = FC.table_from_devicelink(args.icc)
+    table = AP.devicelink_table(args.icc)
     rng = np.random.default_rng(args.seed)
     rows = []
     for i, n in enumerate(names, 1):
@@ -89,7 +82,7 @@ def main():
         if a.shape != b.shape:
             print(f"  skip {n}: shapes {a.shape} vs {b.shape}"); continue
         a8 = np.round(FP.prepare(a, ma, 0) * 255).astype(np.uint8); b8 = np.round(FP.prepare(b, mb, 0) * 255).astype(np.uint8)
-        m, _ = score(a8, FC.apply_table(table, a8), b8, args.region, rng)
+        m, _ = score(a8, AP.apply_table(table, a8), b8, args.region, rng)
         rows.append(dict(patch=n, slide=split[n].get("slide", ""), **m))
         if i % 200 == 0 or i == len(names):
             print(f"  scored {i}/{len(names)}", flush=True)
@@ -130,7 +123,7 @@ def main():
         r = rows[i]; n = r["patch"]
         a, ma = FP.read_level(S[n], args.level); b, mb = FP.read_level(R[n], args.level)
         a8 = np.round(FP.prepare(a, ma, 0) * 255).astype(np.uint8); b8 = np.round(FP.prepare(b, mb, 0) * 255).astype(np.uint8)
-        c8 = FC.apply_table(table, a8)
+        c8 = AP.apply_table(table, a8)
         _, de_map = score(a8, c8, b8, args.region, np.random.default_rng(0))
         heat = (cm.magma_r(np.clip(de_map / 4, 0, 1))[..., :3] * 255).astype(np.uint8)
         d.text((PAD, y), f"{kind.upper():6s} {n}   region dE00 {r['region_dE00_before']:.1f} -> {r['region_dE00']:.2f} | pixel {r['pixel_dE00']:.1f} | "

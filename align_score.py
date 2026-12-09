@@ -26,6 +26,7 @@ searched within +-block_search px of the patch shift (the offset drifts across l
 Blocks: FFT template matching (normalized cross-correlation) of each block in a window of P.
 Search: coarse masked-NCC over all shifts up to --max-shift on a downsampled pair (FFT), then
 exhaustive refinement at each finer level, ending at full resolution.
+Requires numpy, scipy, scikit-image, h5py; plism_icc.py next to this script.
 """
 import argparse
 import os
@@ -34,6 +35,9 @@ import time
 
 import h5py
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from plism_icc import patch_ids, patch_sort_key   # noqa: E402
 
 MIN_OVERLAP = 0.4
 M_Y = np.array([0.2225045, 0.7168786, 0.0606169], np.float32)   # sRGB (D50) -> Y
@@ -153,19 +157,6 @@ def align_blocks(F, M, n, dy0, dx0, rad):
     return out
 
 
-def tile_ids(h5):
-    return {k for k, v in h5.items() if isinstance(v, h5py.Dataset) and v.ndim == 3 and v.shape[-1] == 3}
-
-
-def sort_key(k):
-    if k.isdigit():                                   # plain numeric names: "0", "1", ...
-        return (0, int(k))
-    parts = k.split("_")[1:]                          # tile_<level>_<x>_<y>
-    if parts and all(p.isdigit() for p in parts):
-        return (1,) + tuple(int(p) for p in parts)
-    return (2, k)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src"); ap.add_argument("p"); ap.add_argument("out")
@@ -176,8 +167,8 @@ def main():
     args = ap.parse_args()
 
     with h5py.File(args.src, "r") as fs, h5py.File(args.p, "r") as fp:
-        a, b = tile_ids(fs), tile_ids(fp)
-        ids = sorted(a & b, key=sort_key)
+        a, b = patch_ids(fs), patch_ids(fp)
+        ids = sorted(a & b, key=patch_sort_key)
         if len(ids) != len(a) or len(ids) != len(b):
             print(f"note: {len(a)} src / {len(b)} P patches, {len(ids)} in common", file=sys.stderr)
         if args.limit:

@@ -31,9 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import apply_icc_patch as AP   # noqa: E402
 import plism_icc as PI         # noqa: E402
 
-M = np.array([[0.4360747, 0.3850649, 0.1430804],      # linear RGB (sRGB primaries) -> XYZ, D50-adapted;
-              [0.2225045, 0.7168786, 0.0606169],      # columns sum to the D50 white, so RGB (1,1,1) -> D50
-              [0.0139322, 0.0971045, 0.7141733]])
+M = PI.M_SRGB_D50      # linear RGB (sRGB primaries) -> XYZ, D50-adapted; columns sum to D50, so RGB (1,1,1) -> D50
 
 
 def curv_identity():
@@ -63,8 +61,8 @@ def main():
         (b"wtpt", PI.tag_xyz(PI.D50)),
         (b"rXYZ", PI.tag_xyz(M[:, 0])), (b"gXYZ", PI.tag_xyz(M[:, 1])), (b"bXYZ", PI.tag_xyz(M[:, 2])),
         (b"rTRC", curv_identity()), (b"gTRC", curv_identity()), (b"bTRC", curv_identity())])
-    open(args.out_prefix + "_in.icc", "wb").write(in_icc)
-    open(args.out_prefix + "_out.icc", "wb").write(out_icc)
+    PI.write_bytes(args.out_prefix + "_in.icc", in_icc)
+    PI.write_bytes(args.out_prefix + "_out.icc", out_icc)
     print(f"wrote {args.out_prefix}_in.icc ({len(in_icc):,} B, {g}^3 grid) and {args.out_prefix}_out.icc ({len(out_icc):,} B)")
 
 

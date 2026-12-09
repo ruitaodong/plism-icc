@@ -23,13 +23,14 @@ Examples
   python apply_icc_rasterio.py tag   AT2_slide.tif AT2_as_P_input.icc out_tagged.tif
   python apply_icc_rasterio.py info  out_tagged.tif
 
-Requirements: pip install rasterio numpy pillow
+Requirements: pip install rasterio numpy pillow; apply_icc_patch.py next to this script.
 Input must be 8-bit with at least 3 bands (bands 1-3 = RGB); extra bands such as
 alpha are copied through unchanged. Georeferencing and nodata are preserved.
 """
 import argparse
 import base64
 import io
+import os
 import struct
 import sys
 
@@ -37,9 +38,12 @@ import numpy as np
 import rasterio
 from rasterio.enums import ColorInterp
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apply_icc_patch as AP   # noqa: E402
+
 
 # ----------------------------------------------------------------------------
-# ICC parsing
+# ICC profile -> 256^3 lookup table
 # ----------------------------------------------------------------------------
 def read_icc(path):
     with open(path, "rb") as f:
@@ -55,68 +59,8 @@ def read_icc(path):
     return data, header, tags
 
 
-def parse_lut16(tag):
-    """Parse an lut16Type ('mft2') or lut8Type ('mft1') A2B0 tag."""
-    kind = tag[:4]
-    nin, nout, g = tag[8], tag[9], tag[10]
-    if nin != 3 or nout != 3:
-        raise ValueError(f"expected a 3-in/3-out table, got {nin}-in/{nout}-out")
-    if kind == b"mft2":
-        n_in, n_out = struct.unpack(">HH", tag[48:52])
-        a = np.frombuffer(tag[52:], dtype=">u2").astype(np.float64) / 65535.0
-    elif kind == b"mft1":
-        n_in = n_out = 256
-        a = np.frombuffer(tag[48:], dtype=np.uint8).astype(np.float64) / 255.0
-    else:
-        raise ValueError(f"A2B0 type {kind!r} not supported (only lut16/lut8)")
-    p = 0
-    curves_in = a[p:p + 3 * n_in].reshape(3, n_in); p += 3 * n_in
-    clut = a[p:p + g ** 3 * 3].reshape(g, g, g, 3); p += g ** 3 * 3
-    curves_out = a[p:p + 3 * n_out].reshape(3, n_out)
-    return curves_in, clut, curves_out
-
-
-def apply_curves(x, curves):
-    n = curves.shape[1]
-    grid = np.linspace(0, 1, n)
-    return np.stack([np.interp(x[:, c], grid, curves[c]) for c in range(3)], axis=1)
-
-
-def tetrahedral(clut, x):
-    """Tetrahedral interpolation of a (g,g,g,3) table at points x (N,3) in [0,1]."""
-    g = clut.shape[0]
-    p = np.clip(x, 0, 1) * (g - 1)
-    i0 = np.minimum(np.floor(p).astype(np.int64), g - 2)
-    f = p - i0
-    order = np.argsort(-f, axis=1)                      # largest fraction first
-    fs = np.take_along_axis(f, order, axis=1)
-    flat = clut.reshape(-1, 3)
-    stride = np.array([g * g, g, 1])
-    idx = i0 @ stride
-    out = (1 - fs[:, 0:1]) * flat[idx]
-    for k in range(3):
-        idx = idx + stride[order[:, k]]
-        w = fs[:, k:k + 1] - (fs[:, k + 1:k + 2] if k < 2 else 0)
-        out += w * flat[idx]
-    return out
-
-
-# ----------------------------------------------------------------------------
-# 256^3 lookup table
-# ----------------------------------------------------------------------------
-def all_colors_chunk(r):
-    gg, bb = np.meshgrid(np.arange(256), np.arange(256), indexing="ij")
-    return np.stack([np.full(65536, r), gg.ravel(), bb.ravel()], axis=1)
-
-
 def table_from_devicelink(tags):
-    curves_in, clut, curves_out = parse_lut16(tags[b"A2B0"])
-    table = np.empty((256 ** 3, 3), np.uint8)
-    for r in range(256):
-        x = apply_curves(all_colors_chunk(r) / 255.0, curves_in)
-        y = apply_curves(tetrahedral(clut, x), curves_out)
-        table[r * 65536:(r + 1) * 65536] = np.clip(np.round(y * 255), 0, 255)
-    return table
+    return AP.lut_table(*AP.parse_lut(tags[b"A2B0"]))
 
 
 def table_from_input_profile(path):

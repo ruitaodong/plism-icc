@@ -40,7 +40,7 @@ Outputs
   through your segmentation/classification models on the hold-out tiles (agreement of mapped source
   vs target outputs), with raw and ceiling references in <out>_model_reference.csv.
 
-Requires fit_blur.py and plism_icc.py next to this script; numpy, scipy, tifffile.
+Requires fit_blur.py, plism_icc.py, apply_icc_patch.py and model_eval.py next to this script; numpy, scipy, tifffile.
 """
 import argparse
 import csv
@@ -57,8 +57,9 @@ import tifffile
 from scipy import ndimage
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fit_blur as FB    # noqa: E402
-import plism_icc as PI   # noqa: E402
+import apply_icc_patch as AP   # noqa: E402
+import fit_blur as FB          # noqa: E402
+import plism_icc as PI         # noqa: E402
 
 
 # ----------------------------------------------------------------------------- inputs
@@ -104,10 +105,10 @@ def prepare(a, meta, sigma):
     x = to_float(a)
     linear_stored = str(meta.get("values", "")).startswith("linear")
     if sigma > 0:
-        lin = x if linear_stored else FB.dec(x).astype(np.float32)
+        lin = x if linear_stored else PI.srgb_decode(x).astype(np.float32)
         lin = np.stack([ndimage.gaussian_filter(lin[..., c], sigma, mode="reflect") for c in range(3)], -1)
-        return FB.enc(lin).astype(np.float32)
-    return FB.enc(x).astype(np.float32) if linear_stored else x
+        return PI.srgb_encode(lin).astype(np.float32)
+    return PI.srgb_encode(x).astype(np.float32) if linear_stored else x
 
 
 def slide_of(name, regex):
@@ -237,16 +238,14 @@ class HoldoutSet:
     @staticmethod
     def _regions(img8, H, W, R):
         x = img8[:H, :W] / 255.0
-        lin = FB.dec(x).reshape(H // R, R, W // R, R, 3).mean((1, 3))
+        lin = PI.srgb_decode(x).reshape(H // R, R, W // R, R, 3).mean((1, 3))
         L = PI.srgb_to_lab_d50(x)[..., 0].reshape(H // R, R, W // R, R).std((1, 3))
-        return FB.enc(lin).reshape(-1, 3), L.reshape(-1)
+        return PI.srgb_encode(lin).reshape(-1, 3), L.reshape(-1)
 
     def score(self, table):
         rm, rt, cs, px = [], [], [], []
         for it in self.items:
-            s = it["src"]
-            key = (s[..., 0].astype(np.uint32) << 16) | (s[..., 1].astype(np.uint32) << 8) | s[..., 2]
-            m = table[key]
+            m = AP.apply_table(table, it["src"])
             mm, ms = self._regions(m, it["H"], it["W"], self.region)
             rm.append(mm); rt.append(it["tgt_mean"])
             ok = it["tgt_std"] > 3

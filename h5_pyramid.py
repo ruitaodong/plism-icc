@@ -31,7 +31,8 @@ Input: datasets of shape (H, W, 3) uint8 (flat names such as "0", "1" or tile_<l
 Output: RGB, deflate-compressed with a predictor (horizontal for integers, floating-point for
 floats). --dtype: uint8 (default; sRGB-encoded 0..255), uint16 (0..65535), float16 or float32
 (0..1). --linear-out stores linear-light values instead of sRGB-encoded (use a float type).
-Requires numpy, scipy, h5py, tifffile (+ imagecodecs for the float predictor -> smaller float files).
+Requires numpy, scipy, h5py, tifffile (+ imagecodecs for the float predictor -> smaller float files);
+plism_icc.py next to this script.
 """
 import argparse
 import json
@@ -44,6 +45,8 @@ import numpy as np
 import tifffile
 from scipy import ndimage
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from plism_icc import patch_ids, patch_sort_key, srgb_decode as dec, srgb_encode as enc   # noqa: E402
 
 DESC_PREFIX = "h5_pyramid v1\n"     # then JSON; the prefix keeps readers from mistaking it for tifffile's own JSON metadata
 try:
@@ -68,15 +71,6 @@ def to_dtype(v, dtype):
     return v.astype(dtype)
 
 
-def dec(c):
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-
-
-def enc(l):
-    l = np.clip(l, 0, 1)
-    return np.where(l <= 0.0031308, 12.92 * l, 1.055 * l ** (1 / 2.4) - 0.055)
-
-
 def reduce2(a, sigma):
     """Blur each channel, then average 2x2 blocks (odd trailing row/column dropped)."""
     if sigma > 0:
@@ -88,19 +82,6 @@ def reduce2(a, sigma):
 def effective_sigma(sigma, n):
     s = np.sqrt(sigma ** 2 + 0.25)
     return float(s * np.sqrt((4 ** n - 1) / 3))
-
-
-def patch_ids(h5):
-    return [k for k, v in h5.items() if isinstance(v, h5py.Dataset) and v.ndim == 3 and v.shape[-1] == 3]
-
-
-def sort_key(k):
-    if k.isdigit():
-        return (0, int(k), "")
-    parts = k.split("_")[1:]
-    if parts and all(p.isdigit() for p in parts):
-        return (1, tuple(int(p) for p in parts), "")
-    return (2, (), k)
 
 
 def main():
@@ -125,7 +106,7 @@ def main():
         print("note: linear light in integers loses precision in the darks; prefer float16/float32", file=sys.stderr)
     t0 = time.time()
     with h5py.File(args.h5, "r") as f:
-        ids = sorted(patch_ids(f), key=sort_key)[i - 1::n]
+        ids = sorted(patch_ids(f), key=patch_sort_key)[i - 1::n]
         for k, pid in enumerate(ids, 1):
             path = os.path.join(args.out, f"{pid}.tif")
             if not args.overwrite and os.path.exists(path):

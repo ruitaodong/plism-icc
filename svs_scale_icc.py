@@ -22,7 +22,7 @@ usage:
 - Parallel: --workers threads read/warp/convert blocks (each with its own dataset handles); GDAL
   compresses with all cores.
 
-Requires rasterio, numpy; apply_icc_patch.py next to this script (for --icc).
+Requires rasterio, numpy; apply_icc_patch.py next to this script.
 """
 import argparse
 import os
@@ -42,6 +42,8 @@ from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apply_icc_patch as AP   # noqa: E402
+
 warnings.filterwarnings("ignore", category=rasterio.errors.NotGeoreferencedWarning)
 
 FAKE_CRS = "EPSG:3857"   # any projected CRS: only used so the warper has consistent (micrometre) units
@@ -51,19 +53,6 @@ def read_mpp(src):
     desc = src.tags().get("TIFFTAG_IMAGEDESCRIPTION", "") or src.descriptions[0] or ""
     m = re.search(r"MPP\s*=\s*([0-9.]+)", desc)
     return float(m.group(1)) if m else None
-
-
-def lut_table(icc_path):
-    """256^3 x 3 uint8 table from a device link (tetrahedral, as LittleCMS -c0)."""
-    import apply_icc_patch as AP
-    cin, clut, cout = AP.read_devicelink(icc_path)
-    table = np.empty((256 ** 3, 3), np.uint8)
-    gg, bb = np.meshgrid(np.arange(256), np.arange(256), indexing="ij")
-    for r in range(256):
-        x = np.stack([np.full(65536, r), gg.ravel(), bb.ravel()], 1) / 255.0
-        y = AP.curves(AP.tetrahedral(clut, AP.curves(x, cin)), cout)
-        table[r * 65536:(r + 1) * 65536] = np.clip(np.round(y * 255), 0, 255)
-    return table
 
 
 def main():
@@ -97,7 +86,7 @@ def main():
 
         table = None
         if args.icc:
-            t1 = time.time(); table = lut_table(args.icc); print(f"colour table from {os.path.basename(args.icc)} ({time.time() - t1:.1f} s)", flush=True)
+            t1 = time.time(); table = AP.devicelink_table(args.icc); print(f"colour table from {os.path.basename(args.icc)} ({time.time() - t1:.1f} s)", flush=True)
 
         comp = {"zstd": ("ZSTD", {"ZSTD_LEVEL": args.level, "PREDICTOR": 2}), "deflate": ("DEFLATE", {"ZLEVEL": args.level, "PREDICTOR": 2}),
                 "lzw": ("LZW", {"PREDICTOR": 2}), "jpeg": ("JPEG", {"JPEG_QUALITY": args.level if args.level > 1 else 95, "PHOTOMETRIC": "RGB"}),
@@ -124,8 +113,7 @@ def main():
         def work(win):
             a = reader().read(indexes=[1, 2, 3], window=win)                          # (3, h, w) uint8
             if table is not None:
-                key = (a[0].astype(np.uint32) << 16) | (a[1].astype(np.uint32) << 8) | a[2]
-                a = np.moveaxis(table[key], -1, 0)
+                a = np.moveaxis(AP.apply_table(table, np.moveaxis(a, 0, -1)), -1, 0)
             return win, a
 
         wins = [Window(c, r, min(args.tile, W - c), min(args.tile, H - r)) for r in range(0, H, args.tile) for c in range(0, W, args.tile)]
