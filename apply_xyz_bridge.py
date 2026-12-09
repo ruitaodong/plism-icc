@@ -30,6 +30,11 @@ def bridge_transform(profile=None):
     precalculation is too coarse for this lookup table (up to ~26 of 255 levels off in dark colours)."""
     global _transform
     if _transform is None:
+        if not Path(profile or PROFILE).exists():
+            raise SystemExit(f"bridge profile not found: {profile or PROFILE}\n"
+                             "It is not shipped with the repository (it contains a table derived from Leica's Segue_v2 "
+                             "profile). Build it with analysis/plism_sm/sm_xyz_fit.py --write-icc, see "
+                             "profiles/plism_sm_xyz/README.md, or pass --icc.")
         _transform = ImageCms.buildTransform(
             ImageCms.ImageCmsProfile(str(profile or PROFILE)), ImageCms.createProfile("sRGB"), "RGB", "RGB",
             renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC, flags=ImageCms.Flags.NOOPTIMIZE)

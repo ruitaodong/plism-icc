@@ -123,8 +123,8 @@ def load_bins(paths):
 
 
 # ----------------------------------------------------------------------------- fitting
-def src_bins(x, w):
-    """Aggregate weighted samples into FIT_BITS source-color bins for the lattice fit."""
+def src_bins(x):
+    """Key of the FIT_BITS source-color bin of every sample, for the lattice fit."""
     n = 1 << FIT_BITS
     q = np.clip((x * n).astype(np.int64), 0, n - 1)
     key = (q[:, 0] << (2 * FIT_BITS)) | (q[:, 1] << FIT_BITS) | q[:, 2]
@@ -148,7 +148,7 @@ def apply_chunked(lut, x, chunk=2_000_000):
 def robust_fit(b, lut_size, lam, c_tukey, iters, penalty="slope", lam0=0.0):
     u, cnt, sx, sy = b
     xm, ym = sx / cnt[:, None], sy / cnt[:, None]
-    key = src_bins(xm, None)
+    key = src_bins(xm)
     w = np.ones(len(cnt))
     lut = fit(xm, ym, cnt, w, lut_size, lam, key, penalty, lam0)
     hist = []
@@ -171,6 +171,7 @@ def main():
     ap.add_argument("src", nargs="?"); ap.add_argument("tgt", nargs="?")
     ap.add_argument("--out", help="output prefix: <out>_devicelink.icc, <out>_input.icc, <out>.cube, <out>_lut.npy")
     ap.add_argument("--name", default="SRC", help="source device name used in the ICC descriptions")
+    PI.add_profile_args(ap)
     ap.add_argument("--sigma", type=float, default=3.0, help="common Gaussian blur, px (float; 0 = none)")
     ap.add_argument("--stride", type=int, default=0, help="pair sampling step, px (default: round(sigma), >= 1)")
     ap.add_argument("--bits", type=int, default=7, help="joint-histogram bits per channel per side (default 7; 6 = smaller file, ~0.3 level mean LUT difference)")
@@ -196,20 +197,22 @@ def main():
             ap.error("give SRC.h5 and TGT.h5, or --from-bins")
         stride = args.stride or max(1, int(round(args.sigma)))
         i, n = (int(v) for v in args.shard.split("/"))
-        fs, ft = h5py.File(args.src, "r"), h5py.File(args.tgt, "r")
-        ids = sorted(patch_ids(fs) & patch_ids(ft), key=sort_key)[i - 1::n]
         parts, done = [], 0
-        for k, pid in enumerate(ids, 1):
-            a, t = fs[pid][()], ft[pid][()]
-            if a.shape != t.shape:
-                print(f"skip {pid}: shapes {a.shape} vs {t.shape}", file=sys.stderr); continue
-            x = blur(a, args.sigma)[::stride, ::stride].reshape(-1, 3)
-            y = blur(t, args.sigma)[::stride, ::stride].reshape(-1, 3)
-            parts.append(joint_bins(x, y, args.bits)); done += 1
-            if len(parts) >= 64:
-                parts = [reduce_bins(parts)]
-            if k % 50 == 0 or k == len(ids):
-                print(f"  {k}/{len(ids)} patches ({k / (time.time() - t0):.1f}/s)", flush=True)
+        with h5py.File(args.src, "r") as fs, h5py.File(args.tgt, "r") as ft:
+            ids = sorted(patch_ids(fs) & patch_ids(ft), key=sort_key)[i - 1::n]
+            for k, pid in enumerate(ids, 1):
+                a, t = fs[pid][()], ft[pid][()]
+                if a.shape != t.shape:
+                    print(f"skip {pid}: shapes {a.shape} vs {t.shape}", file=sys.stderr); continue
+                x = blur(a, args.sigma)[::stride, ::stride].reshape(-1, 3)
+                y = blur(t, args.sigma)[::stride, ::stride].reshape(-1, 3)
+                parts.append(joint_bins(x, y, args.bits)); done += 1
+                if len(parts) >= 64:
+                    parts = [reduce_bins(parts)]
+                if k % 50 == 0 or k == len(ids):
+                    print(f"  {k}/{len(ids)} patches ({k / (time.time() - t0):.1f}/s)", flush=True)
+        if not parts:
+            sys.exit("no patch pairs with matching names and shapes in the two files")
         b = reduce_bins(parts)
         meta = dict(sigma=args.sigma, stride=stride, bits=args.bits, src=os.path.basename(args.src),
                     tgt=os.path.basename(args.tgt), patches=done, shard=args.shard)
@@ -224,12 +227,9 @@ def main():
 
     lut, w, hist = robust_fit(b, args.lut_size, args.lam, args.robust, args.iters, args.penalty, args.lam0)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    np.save(args.out + "_lut.npy", lut)
-    PI.write_devicelink(args.out + "_devicelink.icc", lut, args.name)
-    PI.write_input_profile(args.out + "_input.icc", lut, args.name)
-    PI.write_cube(args.out + ".cube", lut, f"{args.name} to target (sigma {meta.get('sigma')})")
-
+    PI.write_profiles(args.out, lut, args.name, f"{args.name} to target (sigma {meta.get('sigma')})", args.target_name, args.copyright)
     print(f"wrote {args.out}_devicelink.icc, {args.out}_input.icc, {args.out}.cube, {args.out}_lut.npy  ({time.time() - t0:.0f}s)")
+
 
 if __name__ == "__main__":
     main()

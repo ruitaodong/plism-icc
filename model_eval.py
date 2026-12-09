@@ -37,7 +37,6 @@ Two reference rows are reported once:
   uncertain maps, so it rewards confidence rather than agreement.
 """
 import importlib.util
-import os
 import sys
 
 import numpy as np
@@ -69,7 +68,7 @@ def _enc(l):
 
 
 def degrade(tile_u8, shift=1, sigma=1.0):
-    """Target tile shifted by `shift` px (reflect) and blurred in linear light: the 'ceiling' reference."""
+    """Target tile shifted by `shift` px (wrapping around the edges) and blurred in linear light: the 'ceiling' reference."""
     lin = _dec(tile_u8 / 255.0)
     lin = np.roll(lin, (shift, shift), axis=(0, 1))
     lin = np.stack([ndimage.gaussian_filter(lin[..., k], sigma) for k in range(3)], -1)

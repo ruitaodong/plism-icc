@@ -142,7 +142,7 @@ def convert_any(link, src, dst, compression=None, quality=95, associated=False, 
     with tifffile.TiffFile(src) as t:
         has_subifds = bool(t.pages[0].subifds)
     if has_subifds:
-        return convert(link, src, dst)[0].__len__()
+        return len(convert(link, src, dst)[0])
     return convert_pages(link, src, dst, compression, quality, associated, subsampling)
 
 

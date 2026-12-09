@@ -66,7 +66,8 @@ def list_files(spec):
     if os.path.isdir(spec):
         fs = glob.glob(os.path.join(spec, "*.tif")) + glob.glob(os.path.join(spec, "*.tiff"))
     elif spec.endswith(".txt"):
-        fs = [l.strip() for l in open(spec) if l.strip() and not l.startswith("#")]
+        with open(spec) as fh:
+            fs = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
     else:
         fs = glob.glob(spec)
     return {os.path.splitext(os.path.basename(f))[0]: f for f in fs}
@@ -137,12 +138,9 @@ def split_groups(names, frac, regex, seed):
 
 def read_names(path):
     """Patch names from a text file: one per line; paths and extensions are stripped; '#' comments."""
-    out = []
-    for l in open(path):
-        l = l.strip()
-        if l and not l.startswith("#"):
-            out.append(os.path.splitext(os.path.basename(l))[0])
-    return out
+    with open(path) as fh:
+        lines = [l.strip() for l in fh]
+    return [os.path.splitext(os.path.basename(l))[0] for l in lines if l and not l.startswith("#")]
 
 
 def user_split(names, train_file, test_file, regex):
@@ -309,7 +307,9 @@ def main():
                     help="stored image index matching the model's magnification (default: --eval-level)")
     ap.add_argument("--no-refit", action="store_true", help="final profile from training patches only")
     ap.add_argument("--bins-dir", help="cache joint histograms here (reused on later runs)")
-    ap.add_argument("--out", required=True); ap.add_argument("--name", default="SRC")
+    ap.add_argument("--out", required=True, help="output prefix")
+    ap.add_argument("--name", default="SRC", help="source device name used in the ICC descriptions")
+    PI.add_profile_args(ap)
     args = ap.parse_args()
 
     S, T = list_files(args.src), list_files(args.tgt)
@@ -365,7 +365,7 @@ def main():
     for s in args.sigma:
         btr = cached_bins(args, pairs, train, s, "train")
         for c in args.robust:
-            for lam, lam0 in [(a, b) for a in args.lam for b in args.lam0]:
+            for lam, lam0 in [(l1, l0) for l1 in args.lam for l0 in args.lam0]:
                 print(f"fit sigma {s:g}, robust {c:g}, lam {lam:g}, lam0 {lam0:g} ({args.penalty})", flush=True)
                 lut, w, hist = FB.robust_fit(btr, args.lut_size, lam, c, args.iters if c > 0 else 0, args.penalty, lam0)
                 row = dict(sigma=s, robust=c, lam=lam, lam0=lam0, penalty=args.penalty, rejected=hist[-1][1] if hist else 0.0)
@@ -396,10 +396,8 @@ def main():
                                cached_bins(args, pairs, hold, brow["sigma"], "holdout")])
         lut, _, _ = FB.robust_fit(ball, args.lut_size, brow["lam"], brow["robust"], args.iters if brow["robust"] > 0 else 0,
                                   args.penalty, brow["lam0"])
-    np.save(args.out + "_lut.npy", lut)
-    PI.write_devicelink(args.out + "_devicelink.icc", lut, args.name)
-    PI.write_input_profile(args.out + "_input.icc", lut, args.name)
-    PI.write_cube(args.out + ".cube", lut, f"{args.name} to target (level {args.level}, sigma {brow['sigma']:g})")
+    PI.write_profiles(args.out, lut, args.name, f"{args.name} to target (level {args.level}, sigma {brow['sigma']:g})",
+                      args.target_name, args.copyright)
     print(f"wrote {args.out}_devicelink.icc, {args.out}_input.icc, {args.out}.cube, {args.out}_lut.npy, {args.out}_tuning.csv")
 
 

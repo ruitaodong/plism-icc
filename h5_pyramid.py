@@ -45,6 +45,29 @@ import tifffile
 from scipy import ndimage
 
 
+DESC_PREFIX = "h5_pyramid v1\n"     # then JSON; the prefix keeps readers from mistaking it for tifffile's own JSON metadata
+try:
+    import imagecodecs  # noqa: F401  (enables the floating-point predictor -> smaller float files)
+    HAVE_IMAGECODECS = True
+except ImportError:
+    HAVE_IMAGECODECS = False
+
+
+def read_meta(path):
+    """Metadata written by this script: json.loads of the ImageDescription after the first line."""
+    with tifffile.TiffFile(path) as t:
+        return json.loads(t.pages[0].description.split("\n", 1)[1])
+
+
+def to_dtype(v, dtype):
+    v = np.clip(v, 0, 1)
+    if dtype == "uint8":
+        return np.round(v * 255).astype(np.uint8)
+    if dtype == "uint16":
+        return np.round(v * 65535).astype(np.uint16)
+    return v.astype(dtype)
+
+
 def dec(c):
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 
@@ -145,28 +168,6 @@ def main():
             if k % 100 == 0 or k == len(ids):
                 print(f"{os.path.basename(args.h5)}: {k}/{len(ids)} patches ({k / (time.time() - t0):.1f}/s)", flush=True)
 
-
-DESC_PREFIX = "h5_pyramid v1\n"     # then JSON; the prefix keeps readers from mistaking it for tifffile's own JSON metadata
-try:
-    import imagecodecs  # noqa: F401  (enables the floating-point predictor -> smaller float files)
-    HAVE_IMAGECODECS = True
-except ImportError:
-    HAVE_IMAGECODECS = False
-
-
-def read_meta(path):
-    """Metadata written by this script: json.loads of the ImageDescription after the first line."""
-    with tifffile.TiffFile(path) as t:
-        return json.loads(t.pages[0].description.split("\n", 1)[1])
-
-
-def to_dtype(v, dtype):
-    v = np.clip(v, 0, 1)
-    if dtype == "uint8":
-        return np.round(v * 255).astype(np.uint8)
-    if dtype == "uint16":
-        return np.round(v * 65535).astype(np.uint16)
-    return v.astype(dtype)
 
 if __name__ == "__main__":
     main()

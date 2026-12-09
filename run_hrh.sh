@@ -64,5 +64,7 @@ import json, sys
 r = json.load(open(sys.argv[1]))
 print(f"{'scanner':8s} {'tissue dE00 before':>19s} {'after':>7s} {'p95 after':>10s}")
 for s, v in r.items():
+    if "dE00_tissue_mean_before" not in v:      # timing entry, or a scanner without held-out tiles
+        continue
     print(f"{s:8s} {v['dE00_tissue_mean_before']:19.2f} {v['dE00_tissue_mean_after']:7.2f} {v['dE00_tissue_p95_after']:10.2f}")
 EOF

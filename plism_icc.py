@@ -4,9 +4,14 @@ Build color mappings from six PLISM WSI scanners to the Philips scanner ("P"),
 and write them as ICC profiles.
 
 Data: owkin/plism-dataset on Hugging Face (91 .h5 files = 13 stains x 7 scanners,
-16,278 registered 224x224 tiles each, same tile order in every file). For a fixed
-stain, tile i from scanner X and tile i from scanner P show the same tissue, so
-every pixel pair is a (source RGB -> target RGB) training sample.
+16,278 registered 224x224 tiles each, one dataset per tile named tile_<level>_<x>_<y>,
+the same names in every file). For a fixed stain, a tile from scanner X and the tile
+of the same name from scanner P show the same tissue, so every pixel pair is a
+(source RGB -> target RGB) training sample. Files holding one (N, H, W, 3) array are
+read as well.
+
+This file is also the shared library of the repository: patch listing, sRGB / Lab / dE00
+helpers, the lattice fit (fit_lut, apply_lut) and the ICC / .cube writers.
 
 Method
   1. For each stain, read the same tile indices from X and P, block-average
@@ -47,6 +52,7 @@ import json
 import os
 import re
 import struct
+import sys
 import time
 
 import numpy as np
@@ -92,14 +98,43 @@ class SlideStore:
     def has(self, stain, scanner):
         return (stain, scanner) in self.index
 
-    def read_tiles(self, stain, scanner, idx):
-        import h5py
+    def _open(self, stain, scanner):
         name = self.index[(stain, scanner)]
-        fobj = open(os.path.join(self.local_dir, name), "rb") if self.local_dir \
-            else self.fs.open(f"{REPO}/{name}", "rb", block_size=16 * 2**20)
-        with fobj, h5py.File(fobj, "r") as h5:
-            ds = _find_image_dataset(h5)
-            return ds[np.sort(idx)]
+        if self.local_dir:
+            return open(os.path.join(self.local_dir, name), "rb")
+        return self.fs.open(f"{REPO}/{name}", "rb", block_size=16 * 2**20)
+
+    def n_tiles(self, stain, scanner):
+        import h5py
+        with self._open(stain, scanner) as fobj, h5py.File(fobj, "r") as h5:
+            return len(patch_ids(h5)) or _find_image_dataset(h5).shape[0]
+
+    def read_tiles(self, stain, scanner, idx):
+        """Tiles at positions `idx` of the sorted tile list -> (names, (n, H, W, 3) uint8)."""
+        import h5py
+        idx = np.sort(idx)
+        with self._open(stain, scanner) as fobj, h5py.File(fobj, "r") as h5:
+            ids = sorted(patch_ids(h5), key=patch_sort_key)
+            if ids:                            # one dataset per tile (owkin/plism-dataset)
+                names = [ids[i] for i in idx]
+                return names, np.stack([h5[k][()] for k in names])
+            return [f"row_{i}" for i in idx], _find_image_dataset(h5)[idx]
+
+
+def patch_ids(h5):
+    """Names of the (H, W, 3) image datasets at the top level of an open HDF5 file."""
+    import h5py
+    return {k for k, v in h5.items() if isinstance(v, h5py.Dataset) and v.ndim == 3 and v.shape[-1] == 3}
+
+
+def patch_sort_key(k):
+    """Numeric order for "0", "1", ... and tile_<level>_<x>_<y> names; other names sort last, by name."""
+    if k.isdigit():
+        return (0, (int(k),), "")
+    parts = k.split("_")[1:]
+    if parts and all(p.isdigit() for p in parts):
+        return (1, tuple(int(p) for p in parts), "")
+    return (2, (), k)
 
 
 def _find_image_dataset(h5):
@@ -121,30 +156,6 @@ def block_mean(tiles, b):
 # ----------------------------------------------------------------------------
 # Aggregation of pixel pairs into source-color bins
 # ----------------------------------------------------------------------------
-class BinAccumulator:
-    def __init__(self, qbits=QBITS):
-        self.q = qbits
-        n = 1 << (3 * qbits)
-        self.cnt = np.zeros(n, np.float64)
-        self.sx = np.zeros((n, 3), np.float64)
-        self.sy = np.zeros((n, 3), np.float64)
-
-    def add(self, x, y):
-        x = x.reshape(-1, 3); y = y.reshape(-1, 3)
-        qi = np.clip((x * (1 << self.q)).astype(np.int64), 0, (1 << self.q) - 1)
-        key = (qi[:, 0] << (2 * self.q)) | (qi[:, 1] << self.q) | qi[:, 2]
-        n = self.cnt.size
-        self.cnt += np.bincount(key, minlength=n)
-        for c in range(3):
-            self.sx[:, c] += np.bincount(key, x[:, c], minlength=n)
-            self.sy[:, c] += np.bincount(key, y[:, c], minlength=n)
-
-    def samples(self):
-        m = self.cnt > 0
-        c = self.cnt[m][:, None]
-        return self.sx[m] / c, self.sy[m] / c, self.cnt[m]
-
-
 def bin_pairs(x, y, qbits=QBITS):
     """Sparse bin sums for pixel pairs: (keys, counts, sum_x, sum_y), occupied bins only.
     Sums and counts are additive, so partial results from any split of the data can be
@@ -216,11 +227,13 @@ def d2_operator(g):
 
 
 def fit_lut(x, y, cnt, g=33, lam=3e-4, solver="cg", penalty="slope", lam0=0.0):
-    """penalty="slope" (default): lam * first differences of the lattice residual (decays to the affine base
+    """Weighted affine fit plus a g^3 lattice on its residual. x, y: (N, 3) source / target colors in [0, 1],
+    cnt: (N,) pair counts. Returns a LUT of shape (g, g, g, 3), values in [0, 1], indexed [r, g, b].
+
+    penalty="slope" (default): lam * first differences of the lattice residual (decays to the affine base
     away from data). penalty="curvature": lam * second differences (pure + mixed), zero for any affine map, so
     lam penalises non-linearity only; needs lam0 > 0 (e.g. 1e-4, ridge on the residual) to pull unsupported
     regions back to the affine base. lam0 can also be used with "slope"."""
-    """Returns LUT of shape (g, g, g, 3), values in [0,1], indexed [r, g, b]."""
     w = np.sqrt(cnt)  # dampen dominance of background/glass pixels
     w = w / w.sum()
     A_aff = fit_affine(x, y, w)
@@ -259,15 +272,25 @@ def apply_lut(lut, img):
 # ----------------------------------------------------------------------------
 # Color science helpers (sRGB, D50 PCS)
 # ----------------------------------------------------------------------------
-M_SRGB_D50 = np.array([[0.4360747, 0.3850649, 0.1430804],
+M_SRGB_D50 = np.array([[0.4360747, 0.3850649, 0.1430804],     # linear sRGB -> XYZ, Bradford-adapted to D50
                        [0.2225045, 0.7168786, 0.0606169],
                        [0.0139322, 0.0971045, 0.7141733]])
 D50 = np.array([0.9642, 1.0, 0.8249])
 
 
+def srgb_decode(c):
+    """sRGB-encoded values (0..1) -> linear light."""
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def srgb_encode(lin):
+    """Linear light -> sRGB-encoded values, clipped to 0..1."""
+    lin = np.clip(lin, 0, 1)
+    return np.where(lin <= 0.0031308, 12.92 * lin, 1.055 * lin ** (1 / 2.4) - 0.055)
+
+
 def srgb_to_lab_d50(rgb):
-    lin = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-    xyz = lin @ M_SRGB_D50.T / D50
+    xyz = srgb_decode(rgb) @ M_SRGB_D50.T / D50
     e = 216 / 24389
     f = np.where(xyz > e, np.cbrt(xyz), (24389 / 27 * xyz + 16) / 116)
     return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]),
@@ -334,30 +357,53 @@ def build_icc(dev_class, colorspace, pcs, tags):
     return header + struct.pack(">I", len(tags)) + table + body
 
 
-def write_devicelink(path, lut, src):
+COPYRIGHT = "Derived from PLISM (CC BY 4.0), Ochi et al. 2024"   # default cprt tag; pass your own for other data
+TARGET_NAME = "P (Philips)"
+
+
+def write_bytes(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def write_devicelink(path, lut, src, tgt=TARGET_NAME, cprt=COPYRIGHT):
+    """ICC v2.4 device link, RGB(src) -> RGB(tgt); src and tgt are the device names used in the description."""
     clut = np.round(np.clip(lut, 0, 1) * 65535).astype(np.uint16)
-    desc = f"PLISM {src} -> P (Philips) device link"
-    data = build_icc(b"link", b"RGB ", b"RGB ", [
-        (b"desc", tag_desc(desc)),
-        (b"cprt", tag_text("Derived from PLISM (CC BY 4.0), Ochi et al. 2024")),
+    write_bytes(path, build_icc(b"link", b"RGB ", b"RGB ", [
+        (b"desc", tag_desc(f"{src} -> {tgt} device link")),
+        (b"cprt", tag_text(cprt)),
         (b"A2B0", tag_lut16(clut)),
-        (b"pseq", tag_pseq([("PLISM", f"{src} scanner"), ("PLISM", "P scanner (sRGB reference)")])),
-    ])
-    open(path, "wb").write(data)
+        (b"pseq", tag_pseq([("plism-icc", f"{src} scanner"), ("plism-icc", f"{tgt} scanner (sRGB reference)")])),
+    ]))
 
 
-def write_input_profile(path, lut, src):
+def write_input_profile(path, lut, src, tgt=TARGET_NAME, cprt=COPYRIGHT):
+    """ICC v2.4 input profile, RGB(src) -> Lab, with the target treated as sRGB."""
     lab = srgb_to_lab_d50(np.clip(lut, 0, 1))
     enc = np.stack([np.clip(lab[..., 0], 0, 100) * 652.8,               # L: 0..100 -> 0..0xFF00
                     np.clip((lab[..., 1] + 128) * 256, 0, 65535),        # a: 0 -> 0x8000
                     np.clip((lab[..., 2] + 128) * 256, 0, 65535)], -1)
-    data = build_icc(b"scnr", b"RGB ", b"Lab ", [
-        (b"desc", tag_desc(f"PLISM {src} scanner, characterized to P (Philips) as sRGB")),
-        (b"cprt", tag_text("Derived from PLISM (CC BY 4.0), Ochi et al. 2024")),
+    write_bytes(path, build_icc(b"scnr", b"RGB ", b"Lab ", [
+        (b"desc", tag_desc(f"{src} scanner, characterized to {tgt} as sRGB")),
+        (b"cprt", tag_text(cprt)),
         (b"wtpt", tag_xyz(D50)),
         (b"A2B0", tag_lut16(np.round(enc).astype(np.uint16))),
-    ])
-    open(path, "wb").write(data)
+    ]))
+
+
+def add_profile_args(ap):
+    """Command-line options shared by the fitting tools for the text stored in the profiles."""
+    ap.add_argument("--target-name", default=TARGET_NAME, help="target device name used in the ICC descriptions (default: %(default)s)")
+    ap.add_argument("--copyright", default=COPYRIGHT,
+                    help="ICC copyright tag (default credits PLISM, as CC BY 4.0 requires; change it for profiles fitted on other data)")
+
+
+def write_profiles(prefix, lut, src, title, tgt=TARGET_NAME, cprt=COPYRIGHT):
+    """<prefix>_lut.npy, <prefix>_devicelink.icc, <prefix>_input.icc and <prefix>.cube for one fitted LUT."""
+    np.save(prefix + "_lut.npy", lut)
+    write_devicelink(prefix + "_devicelink.icc", lut, src, tgt, cprt)
+    write_input_profile(prefix + "_input.icc", lut, src, tgt, cprt)
+    write_cube(prefix + ".cube", lut, title)
 
 
 def write_cube(path, lut, title):
@@ -378,12 +424,17 @@ def _read_task(task):
     Returns sparse bin sums (training tiles) and raw pixel pairs (held-out tiles)."""
     local_dir, index, stain, idx, is_test, sources, block = task
     store = SlideStore(local_dir, index=index)
-    tgt = block_mean(store.read_tiles(stain, TARGET, idx), block)
+    names, tiles = store.read_tiles(stain, TARGET, idx)
+    tgt = block_mean(tiles, block)
     out = {}
     for src in sources:
         if not store.has(stain, src):
             continue
-        x = block_mean(store.read_tiles(stain, src, idx), block)
+        src_names, tiles = store.read_tiles(stain, src, idx)
+        if src_names != names:
+            raise RuntimeError(f"{stain}: {src} and {TARGET} do not hold the same tiles in the same order "
+                               f"(e.g. {src_names[0]} vs {names[0]}); tiles are paired by position")
+        x = block_mean(tiles, block)
         out[src] = (bin_pairs(x[~is_test], tgt[~is_test]),
                     x[is_test].reshape(-1, 3), tgt[is_test].reshape(-1, 3))
     return stain, len(idx), out
@@ -396,8 +447,8 @@ def _fit_task(task):
     lut = fit_lut(x, y, cnt, g=grid, lam=lam, solver=solver)
     t_fit = time.time() - t0
     np.save(os.path.join(out_dir, f"{src}_to_P_lut.npy"), lut)
-    write_devicelink(os.path.join(out_dir, f"{src}_to_P_devicelink.icc"), lut, src)
-    write_input_profile(os.path.join(out_dir, f"{src}_as_P_input.icc"), lut, src)
+    write_devicelink(os.path.join(out_dir, f"{src}_to_P_devicelink.icc"), lut, f"PLISM {src}")
+    write_input_profile(os.path.join(out_dir, f"{src}_as_P_input.icc"), lut, f"PLISM {src}")
     write_cube(os.path.join(out_dir, f"{src}_to_P.cube"), lut, f"PLISM {src} to P")
     rep = {"bins": int(len(x)), "pixels": float(cnt.sum()), "fit_seconds": round(t_fit, 2)}
     if tx is not None and len(tx):
@@ -433,16 +484,21 @@ def _run(fn, tasks, n_workers):
 def read_stage(args):
     store = SlideStore(args.local_dir)
     stains = args.stains or store.stains()
+    missing = [s for s in stains if not store.has(s, TARGET)]
+    if missing:
+        print(f"[skip] no {TARGET} slide for: {' '.join(missing)}")
+    stains = [s for s in stains if s not in missing]
+    if not stains:
+        sys.exit(f"no {TARGET} slides found")
+    n_total = args.n_tiles_total or store.n_tiles(stains[0], TARGET)
     rng = np.random.default_rng(args.seed)
-    idx = np.sort(rng.choice(args.n_tiles_total, args.tiles_per_slide, replace=False))
+    idx = np.sort(rng.choice(n_total, min(args.tiles_per_slide, n_total), replace=False))
     is_test = rng.random(len(idx)) < args.holdout
 
     # split each stain's tiles into chunks so all workers stay busy (P is read once per chunk)
     n_chunks = max(1, -(-args.n_workers // max(1, len(stains)))) if args.n_workers > 1 else 1
     tasks = []
     for stain in stains:
-        if not store.has(stain, TARGET):
-            print(f"[skip] {stain}: no {TARGET} slide"); continue
         for part in np.array_split(np.arange(len(idx)), n_chunks):
             tasks.append((args.local_dir, store.index, stain, idx[part], is_test[part],
                           args.sources, args.block))
@@ -496,7 +552,8 @@ def main():
     ap.add_argument("--stains", nargs="*", help="subset of stain codes (default: all 13)")
     ap.add_argument("--sources", nargs="*", default=SOURCES)
     ap.add_argument("--tiles-per-slide", type=int, default=1500)
-    ap.add_argument("--n-tiles-total", type=int, default=16278)
+    ap.add_argument("--n-tiles-total", type=int, default=0,
+                    help="tiles per slide to sample from (default: the tile count of the first P slide)")
     ap.add_argument("--block", type=int, default=8, help="block-average size to absorb misregistration")
     ap.add_argument("--grid", type=int, default=33)
     ap.add_argument("--lam", type=float, default=3e-4, help="lattice smoothness")
@@ -514,6 +571,8 @@ def main():
     t0 = time.time()
     data = load_bins(args) if args.from_bins else read_stage(args)
     t_read = time.time() - t0
+    if not data:
+        sys.exit("no data: none of the requested source scanners was found")
 
     tasks = [(src, x, y, cnt, tx, ty, args.out, args.grid, args.lam, args.solver)
              for src, (x, y, cnt, tx, ty) in data.items()]
@@ -527,7 +586,8 @@ def main():
         print(msg, flush=True)
 
     report["_timing"] = {"read_seconds": round(t_read, 1), "fit_seconds": round(time.time() - t0 - t_read, 1)}
-    json.dump(report, open(os.path.join(args.out, "report.json"), "w"), indent=2)
+    with open(os.path.join(args.out, "report.json"), "w") as f:
+        json.dump(report, f, indent=2)
     print(f"done -> {args.out}  (read {t_read:.1f}s, fit {report['_timing']['fit_seconds']}s)")
 
 

@@ -180,6 +180,7 @@ def main():
     ap.add_argument("src"); ap.add_argument("p")
     ap.add_argument("--out", required=True)
     ap.add_argument("--name", default=None, help="source scanner name for file names (default: SRC file stem)")
+    PI.add_profile_args(ap)
     ap.add_argument("--block", type=int, default=4, help="averaging block for fitting, px (default 4)")
     ap.add_argument("--grid", type=int, default=6, help="registration blocks per side (default 6)")
     ap.add_argument("--min-score", type=float, default=0.6, help="drop blocks scoring below this after alignment")
@@ -227,8 +228,8 @@ def main():
     # 5: profiles
     base = os.path.join(args.out, f"{name}_to_P")
     np.save(base + "_lut.npy", lut)
-    PI.write_devicelink(base + "_devicelink.icc", lut, name)
-    PI.write_input_profile(os.path.join(args.out, f"{name}_as_P_input.icc"), lut, name)
+    PI.write_devicelink(base + "_devicelink.icc", lut, name, args.target_name, args.copyright)
+    PI.write_input_profile(os.path.join(args.out, f"{name}_as_P_input.icc"), lut, name, args.target_name, args.copyright)
     PI.write_cube(base + ".cube", lut, f"{name} to P")
     print(f"wrote {base}_devicelink.icc, {name}_as_P_input.icc, .cube, .npy")
     if args.no_apply:

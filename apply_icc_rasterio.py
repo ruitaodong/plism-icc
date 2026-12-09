@@ -9,7 +9,8 @@ script does the color conversion itself:
          - Device link (<X>_to_P_devicelink.icc): its lut16 table is parsed and
            evaluated with tetrahedral interpolation (the method LittleCMS uses).
          - Input profile (<X>_as_P_input.icc): converted to sRGB with LittleCMS
-           via Pillow's ImageCms.
+           via Pillow's ImageCms (relative colorimetric, no precalculation), which
+           matches the device link to within 1-2 of 255 levels.
          Either way a full 256^3 lookup table is built once (~50 MB), so large
          whole-slide images are processed at memory-copy speed.
   tag    Copy pixels unchanged and embed an input profile, so color-managed
@@ -41,7 +42,8 @@ from rasterio.enums import ColorInterp
 # ICC parsing
 # ----------------------------------------------------------------------------
 def read_icc(path):
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        data = f.read()
     if data[36:40] != b"acsp":
         raise ValueError(f"{path} is not an ICC profile")
     header = {"class": data[12:16], "colorspace": data[16:20], "pcs": data[20:24]}
@@ -118,9 +120,13 @@ def table_from_devicelink(tags):
 
 
 def table_from_input_profile(path):
+    """Relative colorimetric, without LittleCMS's 8-bit precalculation: the optimised transform forces
+    white to stay white (glass at 255 would not get the target's glass color) and is coarser elsewhere;
+    the perceptual intent adds black-point compensation. Both differ from the device link."""
     from PIL import Image, ImageCms
     xform = ImageCms.buildTransform(ImageCms.ImageCmsProfile(path), ImageCms.createProfile("sRGB"),
-                                    "RGB", "RGB", renderingIntent=ImageCms.Intent.PERCEPTUAL)
+                                    "RGB", "RGB", renderingIntent=ImageCms.Intent.RELATIVE_COLORIMETRIC,
+                                    flags=ImageCms.Flags.NOOPTIMIZE)
     cube = np.arange(256 ** 3, dtype=np.uint32)
     rgb = np.stack([(cube >> 16) & 255, (cube >> 8) & 255, cube & 255], -1).astype(np.uint8)
     img = Image.fromarray(rgb.reshape(4096, 4096, 3))
@@ -222,7 +228,8 @@ def cmd_info(args):
     print(f"embedded ICC profile: {len(raw)} bytes")
     print("description:", ImageCms.getProfileDescription(prof).strip())
     if args.extract:
-        open(args.extract, "wb").write(raw)
+        with open(args.extract, "wb") as f:
+            f.write(raw)
         print("saved to", args.extract)
 
 
