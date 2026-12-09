@@ -19,8 +19,8 @@ Release [`PLISM_wsi`](https://github.com/ruitaodong/plism-icc/releases/tag/PLISM
   and 433-461 P pixels (0.25 um/px). Found by registering the tiles to the original slides (scale
   0.836 relative to the GT450 level 0).
 - **Pixel values are the stored slide pixels.** Crops read with OpenSlide at level 0 and resampled to
-  the PNG grid match the PNGs to within about 1 of 255 per channel on average, for both scanners
-  (`figures/plism_wsi_openslide_crop_vs_png.png`). PLISM applied no color management: GT450 tiles
+  the PNG grid match the PNGs to within about 1 of 255 per channel on average, for both scanners.
+  PLISM applied no color management: GT450 tiles
   are raw GT450 RGB (the embedded Segue profile is not applied), P tiles are the stored UFS sRGB.
 - **PLISM-sm vs PLISM-wsi.** Different field selections (smartphone fields vs a regular grid) from
   the same scans.

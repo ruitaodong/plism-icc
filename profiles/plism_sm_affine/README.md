@@ -12,6 +12,7 @@
   plism_gt450_to_p_affine_output.icc --input-profile plism_gt450_to_p_affine_input.icc --intent relative`).
   A mathematical construction: use the two only together, never embed them in images.
 
-Accuracy against the formula: `tificc -c0` max 1 level; LittleCMS default precalculation (tificc without
+Accuracy against the formula: `tificc -c0` max 1 level (up to 3 where the output is darker than 8 of 255,
+from the 16-bit steps of the linear grid); LittleCMS default precalculation (tificc without
 -c0, Pillow default, libvips) up to about 20 levels, mean 0.1-0.4. The profile maps PLISM's own GT450 and
 Philips units; scanner relationships are unit-specific.

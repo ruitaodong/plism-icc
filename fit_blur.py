@@ -19,7 +19,9 @@ Method
   3. Fit affine + 3D lattice (plism_icc.fit_lut, --lut-size, --lam). Robust fitting: --iters
      rounds of Tukey reweighting on the joint bins; --robust c sets the strength:
         weight = (1 - (r / (c * s))^2)^2 for r < c * s, else 0;  s = 1.4826 * median residual
-        c = 4.685 standard (~5% efficiency loss on clean data), 2.5-3 aggressive, 0 = off.
+        r is the length of the RGB residual vector (not one channel) and the median is count-weighted,
+        so c is not on the textbook one-dimensional scale (where 4.685 gives 95% efficiency): tune it
+        on a hold-out. 4.685 is mild, 2-3 strong (PLISM-sm optimum: 1.5-2), 0 = off.
      Extreme colors that are rare in the blurred data are extrapolated by the lattice
      (affine + smoothly decaying residual).
   4. Write <out>_devicelink.icc (RGB -> RGB), <out>_input.icc (RGB -> Lab, target treated as sRGB),

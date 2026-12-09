@@ -72,10 +72,12 @@ To the redistributed PLISM-sm images (release PLISM_sm):
 To the redistributed whole-slide images (release PLISM_wsi):
 
 - Taken from the original PLISM dataset (Figshare+).
-- Subset only: two slides of stain `HR`, `HR_GT450.svs` (Leica Aperio GT450) and `HR_P.tiff`
-  (Philips UltraFast Scanner).
-- Files are not modified or recompressed: uploaded as published, including their embedded ICC
-  profiles and vendor metadata.
+- Subset only: slides of stains `HRH` and `HR` from the Leica Aperio GT450 (`HRH_GT450.svs`,
+  `HR_GT450.svs`) and the Philips UltraFast Scanner (`HRH_P.tiff`, `HR_P.tiff`), and `HRH_AT2.svs`
+  (Leica Aperio AT2). Slide files are not modified or recompressed: uploaded as published, including
+  their embedded ICC profiles and vendor metadata.
+- The PLISM-wsi PNG tiles of stain `HRH` for `GT450` and `P`, repackaged into one `.tar.gz` per
+  scanner, and the tile list `PLISM_wsi_en.csv`.
 
 Derived data produced by the tools in this repository (block sums, alignment scores, fitted
 LUTs, ICC profiles, `.cube` files, comparison figures) are adaptations of PLISM. We release them

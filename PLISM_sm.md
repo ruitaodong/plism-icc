@@ -138,7 +138,9 @@ Files in `profiles/plism_sm_lut/`:
 | `gt450_to_p_plism_sm.cube`, `gt450_to_p_plism_sm_lut.npy` | same LUT as `.cube` and (33, 33, 33, 3) array |
 | `tuning_holdout15.csv` | every tested setting with all metrics |
 | `holdout15_per_group.csv` | each held-out group: stain, tissue, coordinate, dE00 raw / non-robust / robust |
-| `analysis/plism_sm/sm_prep_chunk.py`, `analysis/plism_sm/sm_fit.py` | pair preparation (chunked) and fit / evaluation |
+
+Scripts: `analysis/plism_sm/sm_prep_chunk.py` (pair preparation, in chunks) and
+`analysis/plism_sm/sm_fit.py` (fit and hold-out evaluation of one setting).
 
 ## 6. Profile-based alternative: GT450 vendor profile + 3x3 in XYZ
 
@@ -163,8 +165,9 @@ The same data, fitted after converting each side with fixed, known steps:
   and saturated colors.
 - An `HRH`-only fit gives nearly the same matrix (0.49 on held-out `HRH`): the stain does not change
   the scanner relation.
-- Files: `profiles/plism_sm_xyz/`, fit script `analysis/plism_sm/sm_xyz_fit.py`, apply script
-  `apply_xyz_bridge.py`, examples `figures/plism_sm_xyz_holdout_5_examples.png`.
+- M is fitted by least squares on Lab differences with a soft-L1 loss; the numbers above are CIEDE2000.
+- Files: the matrix in `profiles/plism_sm_xyz/`, fit script `analysis/plism_sm/sm_xyz_fit.py` (also
+  writes the ICC profiles, which are not shipped), apply script `apply_xyz_bridge.py`.
 
 ## 7. Caveats and next steps
 

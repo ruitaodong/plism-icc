@@ -6,8 +6,8 @@
 
 Both scanner sides are converted with fixed, known steps (vendor profile on the GT450 side, the sRGB
 definition on the P side); only the 9 numbers of M are fitted. M was fitted on the 4,148 PLISM-sm
-groups whose aligned lightness correlation is at least 0.6, minimising CIEDE2000 with a soft-L1 loss
-(`analysis/plism_sm/sm_xyz_fit.py`).
+groups whose aligned lightness correlation is at least 0.6, by least squares on Lab differences with a
+soft-L1 loss (`analysis/plism_sm/sm_xyz_fit.py`); the table below is CIEDE2000.
 
 | Check (region dE00, 64 px regions) | Result |
 |---|---|
@@ -34,8 +34,19 @@ groups whose aligned lightness correlation is at least 0.6, minimising CIEDE2000
 | File | Content |
 |---|---|
 | `plism_gt450_to_p_xyz3x3.txt` | M (column form, XYZ D50, white Y = 1) |
-| `plism_gt450_to_p_xyz3x3_input.icc` | ICC v4.3 input profile, GT450 RGB -> XYZ (Segue_v2 then M, 65^3). Converting to sRGB gives the P look. |
-| `plism_gt450_to_p_xyz3x3_devicelink.icc` | ICC v4.3 device link, GT450 RGB -> P sRGB (65^3) |
+| `plism_gt450_to_p_xyz3x3_input.icc` (build it, see below) | ICC v4.3 input profile, GT450 RGB -> XYZ (Segue_v2 then M, 65^3). Converting to sRGB gives the P look. |
+| `plism_gt450_to_p_xyz3x3_devicelink.icc` (build it) | ICC v4.3 device link, GT450 RGB -> P sRGB (65^3) |
+
+The two profiles are not part of the repository: they contain a table derived from Leica's Segue_v2
+profile. Build them from the matrix and the profile embedded in a PLISM GT450 slide (release `PLISM_wsi`),
+run from the repository root:
+
+```bash
+# the embedded profile (TIFF tag 34675); or: exiftool -icc_profile -b HRH_GT450.svs > GT450_v2.icc
+python -c "import sys, tifffile; open('GT450_v2.icc', 'wb').write(tifffile.TiffFile(sys.argv[1]).pages[0].tags[34675].value)" HRH_GT450.svs
+python analysis/plism_sm/sm_xyz_fit.py --from-matrix profiles/plism_sm_xyz/plism_gt450_to_p_xyz3x3.txt \
+       --segue GT450_v2.icc --out profiles/plism_sm_xyz/plism_gt450_to_p_xyz3x3
+```
 
 Both expect **gamma-2.2-encoded GT450 pixels**, as stored in PLISM's GT450 slides (SVS header
 `Gamma = 2.2`; OpenSlide returns these stored pixels). If your GT450 pixels are linear rather than
@@ -55,4 +66,4 @@ colors with these tables.
 profile versions; this bridge is defined with Segue_v2, the profile of PLISM's GT450, and should be
 validated on paired slides before it is used for other units or for colors far from H&E (IHC/DAB,
 special stains, ink). The input profile and device link contain a table derived from Leica's
-Segue_v2 profile; check redistribution terms before publishing them outside this repository.
+Segue_v2 profile; check redistribution terms before publishing them.
