@@ -36,7 +36,7 @@ import align_score as AS       # noqa: E402
 import apply_icc_patch as AP   # noqa: E402
 import plism_icc as PI         # noqa: E402
 
-QB = 7  # color bin resolution (bits per channel), as in plism_icc
+QB = 7  # color bin resolution (bits per channel)
 
 
 # ----------------------------------------------------------------------------- registration

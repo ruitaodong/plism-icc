@@ -1,126 +1,31 @@
-#!/usr/bin/env python3
 """
-Build color mappings from six PLISM WSI scanners to the Philips scanner ("P"),
-and write them as ICC profiles.
+Shared library of the repository.
 
-Data: owkin/plism-dataset on Hugging Face (91 .h5 files = 13 stains x 7 scanners,
-16,278 registered 224x224 tiles each, one dataset per tile named tile_<level>_<x>_<y>,
-the same names in every file). For a fixed stain, a tile from scanner X and the tile
-of the same name from scanner P show the same tissue, so every pixel pair is a
-(source RGB -> target RGB) training sample. Files holding one (N, H, W, 3) array are
-read as well.
+  patch_ids, patch_sort_key        patch datasets of an HDF5 file and their order
+  merge_bins                       reduce partial color-bin sums (keys, counts, sum_x, sum_y)
+  fit_lut, apply_lut               weighted affine map plus a 3D lattice (default 33^3) on its residual,
+                                   with a smoothness penalty; where there is no data the lattice falls
+                                   back smoothly to the affine map
+  srgb_decode, srgb_encode, xyz_to_lab, srgb_to_lab_d50, delta_e00
+  write_devicelink                 ICC v2.4 device link, RGB(source) -> RGB(target), A2B0 lut16
+  write_input_profile              ICC v2.4 input profile, RGB(source) -> Lab, built so that converting to
+                                   sRGB reproduces the target (target treated as sRGB)
+  write_cube, write_profiles       the same LUT as .cube; all outputs of one fit
+  build_icc, tag_*                 ICC building blocks for the other profile writers
 
-This file is also the shared library of the repository: patch listing, sRGB / Lab / dE00
-helpers, the lattice fit (fit_lut, apply_lut) and the ICC / .cube writers.
-
-Method
-  1. For each stain, read the same tile indices from X and P, block-average
-     (default 8x8) to absorb small registration residuals, collect pixel pairs.
-  2. Aggregate pairs into 7-bit source RGB bins (mean source, mean target, count).
-  3. Fit a weighted global affine map, then a 3D lattice (default 33^3) on the
-     residual with a smoothness penalty (lattice regression). Where there is no
-     data the lattice falls back smoothly to the affine map.
-  4. Evaluate CIEDE2000 on held-out tiles (before vs after mapping).
-  5. Write per scanner:
-       <X>_to_P_devicelink.icc  ICC v2 device link, RGB(X) -> RGB(P), A2B0 lut16
-       <X>_as_P_input.icc       ICC v2 input profile, RGB(X) -> Lab, built so that
-                                converting to sRGB reproduces P (P treated as sRGB)
-       <X>_to_P.cube            same LUT as .cube (for convenience)
-
-Usage
-  pip install numpy scipy scikit-image h5py huggingface_hub pillow
-  python plism_icc.py --out icc_out                  # stream from Hugging Face
-  python plism_icc.py --local-dir /data/plism --out icc_out   # pre-downloaded .h5
-  python plism_icc.py --from-bins bins_dir --out icc_out   # refit from saved *_bins.npz
-  Options: --tiles-per-slide 1500 --grid 33 --block 8 --stains GMH GV ...
-           --n-workers N   processes (default: all cores)   --save-bins   --solver cg|direct
-
-Parallelism
-  Read stage  map-reduce over (stain, tile chunk) tasks. Each worker reads P once plus the
-              six sources for its tiles and returns sparse bin sums; sums and counts are
-              additive, so merging them gives exactly the sequential result.
-  Fit stage   one process per scanner (independent). Each fit solves a 33^3 sparse system
-              with Jacobi-preconditioned CG (~0.4 s; --solver direct is ~10 s, same LUT).
-
-Apply a device link, e.g. with LittleCMS:  tificc -l AT2_to_P_devicelink.icc in.tif out.tif
-Or tag an AT2 image with AT2_as_P_input.icc and let any color-managed viewer
-convert it to sRGB/display.
+Requires numpy and scipy; scikit-image for delta_e00, h5py for patch_ids.
 """
-import argparse
 import datetime
-import json
-import os
-import re
 import struct
-import sys
-import time
 
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
-TARGET = "P"
-SOURCES = ["AT2", "GT450", "S210", "S360", "S60", "SQ"]
-REPO = "datasets/owkin/plism-dataset"
-NAME_RE = re.compile(r"^(?P<stain>[A-Za-z0-9]+)_(?P<scanner>[A-Za-z0-9]+)(_to_[A-Za-z0-9_]+)?\.tif\.h5$")
-QBITS = 7  # source-RGB binning resolution
-
 
 # ----------------------------------------------------------------------------
-# Data access
+# Patches in HDF5 files
 # ----------------------------------------------------------------------------
-class SlideStore:
-    """Opens PLISM .h5 slides either locally or lazily over HTTP (range reads)."""
-
-    def __init__(self, local_dir=None, index=None):
-        self.local_dir = local_dir
-        if not local_dir:
-            from huggingface_hub import HfFileSystem
-            self.fs = HfFileSystem()
-        if index is not None:          # reuse a listing done by the parent process
-            self.index = dict(index)
-            return
-        if local_dir:
-            names = [f for f in os.listdir(local_dir) if f.endswith(".h5")]
-        else:
-            names = [os.path.basename(p) for p in self.fs.glob(f"{REPO}/*.h5")]
-        self.index = {}
-        for n in names:
-            m = NAME_RE.match(n)
-            if m:
-                self.index[(m["stain"], m["scanner"])] = n
-        if not self.index:
-            raise RuntimeError("No PLISM .h5 files found")
-
-    def stains(self):
-        return sorted({s for s, _ in self.index})
-
-    def has(self, stain, scanner):
-        return (stain, scanner) in self.index
-
-    def _open(self, stain, scanner):
-        name = self.index[(stain, scanner)]
-        if self.local_dir:
-            return open(os.path.join(self.local_dir, name), "rb")
-        return self.fs.open(f"{REPO}/{name}", "rb", block_size=16 * 2**20)
-
-    def n_tiles(self, stain, scanner):
-        import h5py
-        with self._open(stain, scanner) as fobj, h5py.File(fobj, "r") as h5:
-            return len(patch_ids(h5)) or _find_image_dataset(h5).shape[0]
-
-    def read_tiles(self, stain, scanner, idx):
-        """Tiles at positions `idx` of the sorted tile list -> (names, (n, H, W, 3) uint8)."""
-        import h5py
-        idx = np.sort(idx)
-        with self._open(stain, scanner) as fobj, h5py.File(fobj, "r") as h5:
-            ids = sorted(patch_ids(h5), key=patch_sort_key)
-            if ids:                            # one dataset per tile (owkin/plism-dataset)
-                names = [ids[i] for i in idx]
-                return names, np.stack([h5[k][()] for k in names])
-            return [f"row_{i}" for i in idx], _find_image_dataset(h5)[idx]
-
-
 def patch_ids(h5):
     """Names of the (H, W, 3) image datasets at the top level of an open HDF5 file."""
     import h5py
@@ -137,41 +42,11 @@ def patch_sort_key(k):
     return (2, (), k)
 
 
-def _find_image_dataset(h5):
-    """Return the (N, H, W, 3) uint8 array inside the file, whatever its key."""
-    found = []
-    h5.visititems(lambda k, o: found.append(o) if getattr(o, "ndim", 0) == 4 and o.shape[-1] == 3 else None)
-    if not found:
-        raise RuntimeError(f"No (N,H,W,3) dataset in {h5.filename}; keys: {list(h5.keys())}")
-    return max(found, key=lambda d: d.shape[0])
-
-
-def block_mean(tiles, b):
-    n, h, w, c = tiles.shape
-    h2, w2 = h // b, w // b
-    t = tiles[:, :h2 * b, :w2 * b].astype(np.float32).reshape(n, h2, b, w2, b, c)
-    return t.mean(axis=(2, 4)) / 255.0
-
-
 # ----------------------------------------------------------------------------
-# Aggregation of pixel pairs into source-color bins
+# Color bins
 # ----------------------------------------------------------------------------
-def bin_pairs(x, y, qbits=QBITS):
-    """Sparse bin sums for pixel pairs: (keys, counts, sum_x, sum_y), occupied bins only.
-    Sums and counts are additive, so partial results from any split of the data can be
-    merged exactly with merge_bins (this is what makes the read stage map-reduce)."""
-    x = x.reshape(-1, 3).astype(np.float64); y = y.reshape(-1, 3).astype(np.float64)
-    qi = np.clip((x * (1 << qbits)).astype(np.int64), 0, (1 << qbits) - 1)
-    key = (qi[:, 0] << (2 * qbits)) | (qi[:, 1] << qbits) | qi[:, 2]
-    u, inv = np.unique(key, return_inverse=True)
-    cnt = np.bincount(inv).astype(np.float64)
-    sx = np.stack([np.bincount(inv, x[:, c]) for c in range(3)], 1)
-    sy = np.stack([np.bincount(inv, y[:, c]) for c in range(3)], 1)
-    return u, cnt, sx, sy
-
-
 def merge_bins(parts):
-    """Reduce a list of bin_pairs results into (mean_x, mean_y, counts)."""
+    """Reduce a list of (keys, counts, sum_x, sum_y) bin sums into (mean_x, mean_y, counts)."""
     keys = np.concatenate([p[0] for p in parts])
     u, inv = np.unique(keys, return_inverse=True)
     cnt = np.bincount(inv, np.concatenate([p[1] for p in parts]))
@@ -420,182 +295,3 @@ def write_cube(path, lut, title):
             for gg in range(g):
                 for r in range(g):
                     f.write("%.6f %.6f %.6f\n" % tuple(lut[r, gg, b]))
-
-
-# ----------------------------------------------------------------------------
-# Parallel stages
-# ----------------------------------------------------------------------------
-def _read_task(task):
-    """Map step: one (stain, chunk of tiles). Reads P once, then each source scanner.
-    Returns sparse bin sums (training tiles) and raw pixel pairs (held-out tiles)."""
-    local_dir, index, stain, idx, is_test, sources, block = task
-    store = SlideStore(local_dir, index=index)
-    names, tiles = store.read_tiles(stain, TARGET, idx)
-    tgt = block_mean(tiles, block)
-    out = {}
-    for src in sources:
-        if not store.has(stain, src):
-            continue
-        src_names, tiles = store.read_tiles(stain, src, idx)
-        if src_names != names:
-            raise RuntimeError(f"{stain}: {src} and {TARGET} do not hold the same tiles in the same order "
-                               f"(e.g. {src_names[0]} vs {names[0]}); tiles are paired by position")
-        x = block_mean(tiles, block)
-        out[src] = (bin_pairs(x[~is_test], tgt[~is_test]),
-                    x[is_test].reshape(-1, 3), tgt[is_test].reshape(-1, 3))
-    return stain, len(idx), out
-
-
-def _fit_task(task):
-    """One scanner: fit, write ICC/.cube/.npy, evaluate on held-out pixels."""
-    src, x, y, cnt, tx, ty, out_dir, grid, lam, solver = task
-    t0 = time.time()
-    lut = fit_lut(x, y, cnt, g=grid, lam=lam, solver=solver)
-    t_fit = time.time() - t0
-    np.save(os.path.join(out_dir, f"{src}_to_P_lut.npy"), lut)
-    write_devicelink(os.path.join(out_dir, f"{src}_to_P_devicelink.icc"), lut, f"PLISM {src}")
-    write_input_profile(os.path.join(out_dir, f"{src}_as_P_input.icc"), lut, f"PLISM {src}")
-    write_cube(os.path.join(out_dir, f"{src}_to_P.cube"), lut, f"PLISM {src} to P")
-    rep = {"bins": int(len(x)), "pixels": float(cnt.sum()), "fit_seconds": round(t_fit, 2)}
-    if tx is not None and len(tx):
-        tissue = ty.min(axis=1) < 0.8  # drop glass/background from the tissue metric
-        before, after = delta_e00(tx, ty), delta_e00(apply_lut(lut, tx), ty)
-        rep.update({k: float(v) for k, v in {
-            "dE00_mean_before": before.mean(), "dE00_mean_after": after.mean(),
-            "dE00_tissue_mean_before": before[tissue].mean(),
-            "dE00_tissue_mean_after": after[tissue].mean(),
-            "dE00_tissue_p95_after": np.percentile(after[tissue], 95)}.items()})
-    return src, rep
-
-
-def _pool(n_workers):
-    """Process pool (h5py serializes threads, so threads would not help).
-    'spawn' avoids fork issues with fsspec/HTTP sessions; one BLAS thread per worker."""
-    import multiprocessing as mp
-    from concurrent.futures import ProcessPoolExecutor
-    for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(v, "1")
-    return ProcessPoolExecutor(max_workers=n_workers, mp_context=mp.get_context("spawn"))
-
-
-def _run(fn, tasks, n_workers):
-    if n_workers <= 1 or len(tasks) <= 1:
-        for t in tasks:
-            yield fn(t)
-    else:
-        with _pool(min(n_workers, len(tasks))) as ex:
-            yield from ex.map(fn, tasks)   # map keeps task order -> deterministic output
-
-
-def read_stage(args):
-    store = SlideStore(args.local_dir)
-    stains = args.stains or store.stains()
-    missing = [s for s in stains if not store.has(s, TARGET)]
-    if missing:
-        print(f"[skip] no {TARGET} slide for: {' '.join(missing)}")
-    stains = [s for s in stains if s not in missing]
-    if not stains:
-        sys.exit(f"no {TARGET} slides found")
-    n_total = args.n_tiles_total or store.n_tiles(stains[0], TARGET)
-    rng = np.random.default_rng(args.seed)
-    idx = np.sort(rng.choice(n_total, min(args.tiles_per_slide, n_total), replace=False))
-    is_test = rng.random(len(idx)) < args.holdout
-
-    # split each stain's tiles into chunks so all workers stay busy (P is read once per chunk)
-    n_chunks = max(1, -(-args.n_workers // max(1, len(stains)))) if args.n_workers > 1 else 1
-    tasks = []
-    for stain in stains:
-        for part in np.array_split(np.arange(len(idx)), n_chunks):
-            tasks.append((args.local_dir, store.index, stain, idx[part], is_test[part],
-                          args.sources, args.block))
-    print(f"[read] {len(tasks)} tasks ({len(stains)} stains x {n_chunks} chunks), "
-          f"{args.n_workers} workers", flush=True)
-
-    parts = {s: [] for s in args.sources}
-    test = {s: ([], []) for s in args.sources}
-    for i, (stain, n, out) in enumerate(_run(_read_task, tasks, args.n_workers), 1):
-        for src, (b, tx, ty) in out.items():      # reduce step: just collect
-            parts[src].append(b); test[src][0].append(tx); test[src][1].append(ty)
-        print(f"  [{i}/{len(tasks)}] {stain}: {n} tiles, {len(out)} scanners", flush=True)
-
-    data = {}
-    for src in args.sources:
-        if not parts[src]:
-            continue
-        x, y, cnt = merge_bins(parts[src])
-        tx, ty = np.concatenate(test[src][0]), np.concatenate(test[src][1])
-        data[src] = (x, y, cnt, tx, ty)
-        if args.save_bins:
-            np.savez_compressed(os.path.join(args.out, f"{src}_bins.npz"), sources=x, targets=y, counts=cnt)
-            np.savez_compressed(os.path.join(args.out, f"{src}_test.npz"),
-                                test_sources=tx.astype(np.float32), test_targets=ty.astype(np.float32))
-    return data
-
-
-def load_bins(args):
-    data = {}
-    for src in args.sources:
-        f = os.path.join(args.from_bins, f"{src}_bins.npz")
-        if not os.path.exists(f):
-            print(f"[skip] {f} not found"); continue
-        b = np.load(f)
-        tf = os.path.join(args.from_bins, f"{src}_test.npz")
-        tx = ty = None
-        if os.path.exists(tf):
-            t = np.load(tf)
-            tx, ty = t["test_sources"].astype(np.float64), t["test_targets"].astype(np.float64)
-        data[src] = (b["sources"], b["targets"], b["counts"], tx, ty)
-    return data
-
-
-# ----------------------------------------------------------------------------
-# Main
-# ----------------------------------------------------------------------------
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--local-dir", help="directory with PLISM .h5 files (otherwise stream from HF)")
-    ap.add_argument("--out", default="icc_out")
-    ap.add_argument("--stains", nargs="*", help="subset of stain codes (default: all 13)")
-    ap.add_argument("--sources", nargs="*", default=SOURCES)
-    ap.add_argument("--tiles-per-slide", type=int, default=1500)
-    ap.add_argument("--n-tiles-total", type=int, default=0,
-                    help="tiles per slide to sample from (default: the tile count of the first P slide)")
-    ap.add_argument("--block", type=int, default=8, help="block-average size to absorb misregistration")
-    ap.add_argument("--grid", type=int, default=33)
-    ap.add_argument("--lam", type=float, default=3e-4, help="lattice smoothness")
-    ap.add_argument("--solver", choices=["cg", "direct"], default="cg")
-    ap.add_argument("--holdout", type=float, default=0.15)
-    ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--n-workers", type=int, default=os.cpu_count() or 1,
-                    help="processes for reading (stain x chunk) and fitting (one per scanner)")
-    ap.add_argument("--save-bins", action="store_true",
-                    help="also write <SRC>_bins.npz / <SRC>_test.npz so fitting can be rerun without the data")
-    ap.add_argument("--from-bins", metavar="DIR", help="skip reading; fit from saved *_bins.npz (+ *_test.npz)")
-    args = ap.parse_args()
-    os.makedirs(args.out, exist_ok=True)
-
-    t0 = time.time()
-    data = load_bins(args) if args.from_bins else read_stage(args)
-    t_read = time.time() - t0
-    if not data:
-        sys.exit("no data: none of the requested source scanners was found")
-
-    tasks = [(src, x, y, cnt, tx, ty, args.out, args.grid, args.lam, args.solver)
-             for src, (x, y, cnt, tx, ty) in data.items()]
-    print(f"[fit] {len(tasks)} scanners, {min(args.n_workers, len(tasks))} workers, solver={args.solver}", flush=True)
-    report = {}
-    for src, rep in _run(_fit_task, tasks, args.n_workers):
-        report[src] = rep
-        msg = f"  {src}: {rep['bins']} bins, fit {rep['fit_seconds']}s"
-        if "dE00_tissue_mean_before" in rep:
-            msg += f", held-out tissue dE00 {rep['dE00_tissue_mean_before']:.2f} -> {rep['dE00_tissue_mean_after']:.2f}"
-        print(msg, flush=True)
-
-    report["_timing"] = {"read_seconds": round(t_read, 1), "fit_seconds": round(time.time() - t0 - t_read, 1)}
-    with open(os.path.join(args.out, "report.json"), "w") as f:
-        json.dump(report, f, indent=2)
-    print(f"done -> {args.out}  (read {t_read:.1f}s, fit {report['_timing']['fit_seconds']}s)")
-
-
-if __name__ == "__main__":
-    main()

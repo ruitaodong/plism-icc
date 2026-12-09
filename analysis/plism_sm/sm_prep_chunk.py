@@ -3,7 +3,7 @@
 
 usage: python sm_prep_chunk.py LO HI      # groups LO .. HI-1 of the GT450 rows of PLISM_sm_en.csv
 
-Run in a folder that holds PLISM_sm_en.csv and psm/<stain>/<device>/<coordinate>.png (release PLISM_sm).
+Run in a folder that holds PLISM_sm_en.csv and psm/<stain>/<device>/<coordinate>.png (PLISM-sm, from the PLISM dataset).
 Per group: integer shift by phase correlation on L* (kept as stored when above 24 px), crop to the overlap,
 8 x 8 block means in linear light, stored sRGB-encoded as uint16.
 Writes sm_pairs_<LO>.pkl: a list of dicts with stain, tissue, coord, dy, dx, r (L* correlation after the

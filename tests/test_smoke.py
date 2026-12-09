@@ -1,11 +1,9 @@
 """Smoke tests on synthetic data (no downloads): python -m pytest tests -q
 
 They cover the lattice fit, the robust fit, the ICC / .cube writers against the readers and against
-LittleCMS (Pillow), and the two pipelines end to end (h5_pyramid -> fit_pyr -> grid_eval, and the
-plism_icc.py command line on the one-dataset-per-tile layout of owkin/plism-dataset).
+LittleCMS (Pillow), and the pipeline end to end (h5_pyramid -> fit_pyr -> grid_eval).
 """
 import csv
-import json
 import os
 import subprocess
 import sys
@@ -155,17 +153,3 @@ def test_pyramid_fit_and_evaluation(tmp_path):
         rows = list(csv.DictReader(f))
     assert rows and all(float(r["region_dE00"]) < 0.2 * float(r["region_dE00_before"]) for r in rows)
 
-
-def test_plism_cli_reads_one_dataset_per_tile(tmp_path):
-    data = tmp_path / "plism-dataset"
-    data.mkdir()
-    tiles = patches(40, 224, seed=7)
-    with h5py.File(data / "HRH_GT450.tif.h5", "w") as fs, h5py.File(data / "HRH_P_to_GMH_S60.tif.h5", "w") as ft:
-        for i, a in enumerate(tiles):
-            fs[f"tile_16_{i % 8}_{i // 8}"] = a
-            ft[f"tile_16_{i % 8}_{i // 8}"] = np.round(to_target(a / 255.0) * 255).astype(np.uint8)
-    run("plism_icc.py", "--local-dir", data, "--stains", "HRH", "--sources", "GT450", "--tiles-per-slide", 30,
-        "--n-workers", 1, "--out", tmp_path / "out")
-    with open(tmp_path / "out" / "report.json") as f:
-        rep = json.load(f)["GT450"]
-    assert rep["dE00_mean_after"] < 0.2 * rep["dE00_mean_before"]

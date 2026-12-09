@@ -9,7 +9,7 @@ PLISM's GT450 PNGs are raw slide pixels (gamma-2.2 encoded, Segue_v2 not applied
 are the stored UFS sRGB pixels.
 
 Inputs
-  --root      folder with <STAIN>/GT450/<coord>.png and <STAIN>/P/<coord>.png (release PLISM_sm)
+  --root      folder with <STAIN>/GT450/<coord>.png and <STAIN>/P/<coord>.png (PLISM-sm, from the PLISM dataset)
   --manifest  lists/plism_sm/gt450_p_all_4454groups_manifest.csv
   --segue     the Segue_v2 profile, extracted from a PLISM GT450 slide:
               exiftool -icc_profile -b HRH_GT450.svs > GT450_v2.icc
