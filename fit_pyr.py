@@ -49,12 +49,8 @@ Outputs
   --model xyz: the same files hold the matrix model sampled at --lut-size (default 65), so the apply
   and evaluation tools work unchanged; plus <out>_xyz3x3.txt (the matrix) and, with --src-gamma,
   <out>_matrix.icc: a matrix/TRC input profile that is the model itself (curve + 3x3, no table).
-  With --model-plugin (see model_eval.py, model_plugin_template.py): every candidate is also scored
-  through your segmentation/classification models on the hold-out tiles (agreement of mapped source
-  vs target outputs), with raw and ceiling references in <out>_model_reference.csv.
 
-Requires fit_blur.py, plism_icc.py, apply_icc_patch.py and model_eval.py (wsi_xyz.py for --src-icc) next to this
-script; numpy, scipy, tifffile.
+Requires fit_blur.py, plism_icc.py and apply_icc_patch.py next to this script; numpy, scipy, tifffile.
 """
 import argparse
 import csv
@@ -276,10 +272,7 @@ class HoldoutSet:
 # ----------------------------------------------------------------------------- main
 def select_key(row, metric):
     """Smaller is better."""
-    import model_eval as M
     v = row[metric]
-    if metric in M.HIGHER or metric.startswith("gap_closed_"):
-        return -v
     if metric in ("dark1", "bright99"):
         return abs(v)
     if metric == "contrast":
@@ -312,13 +305,8 @@ def main():
     ap.add_argument("--eval-level", type=int, default=0, help="stored image index for hold-out scoring (0 = finest)")
     ap.add_argument("--region", type=int, default=24, help="region size for region_dE00/contrast, px at the eval level")
     ap.add_argument("--eval-px", type=int, default=5000, help="pixels sampled per hold-out patch for pixel metrics")
-    ap.add_argument("--select", default=None,
-                    help="metric used to pick the final settings: region_dE00 (default without a model), pixel_dE00, "
-                         "dark1, contrast, or a model metric such as seg_abs_dp, seg_tol_dice, cls_abs_dp, cls_kappa, "
-                         "feat_cos, gap_closed_seg_abs_dp (default with --model-plugin: seg_abs_dp, else cls_abs_dp, feat_cos)")
-    ap.add_argument("--model-plugin", help="python file with TILE, load(), predict(): score candidates through your models")
-    ap.add_argument("--model-level", type=int, default=None,
-                    help="stored image index matching the model's magnification (default: --eval-level)")
+    ap.add_argument("--select", default="region_dE00", choices=["region_dE00", "pixel_dE00", "contrast", "dark1", "bright99"],
+                    help="metric used to pick the final settings (default: %(default)s)")
     ap.add_argument("--no-refit", action="store_true", help="final profile from training patches only")
     ap.add_argument("--bins-dir", help="cache joint histograms here (reused on later runs)")
     ap.add_argument("--out", required=True, help="output prefix")
@@ -374,24 +362,7 @@ def main():
             wr.writerow([n, slide[n], "holdout" if n in hs else "train" if n in ts else "unused"])
 
     H = HoldoutSet(pairs, hold, args.eval_level, args.region, args.eval_px) if hold else None
-    ME = None
-    if args.model_plugin:
-        import model_eval
-        if not hold:
-            sys.exit("--model-plugin needs a hold-out set")
-        ml = args.eval_level if args.model_level is None else args.model_level
-        imgs = []
-        for n in hold:
-            a, ma = read_level(pairs[n][0], ml); b, mb = read_level(pairs[n][1], ml)
-            if a.shape == b.shape:
-                imgs.append((np.round(prepare(a, ma, 0) * 255).astype(np.uint8), np.round(prepare(b, mb, 0) * 255).astype(np.uint8)))
-        ME = model_eval.ModelEval(args.model_plugin, imgs)
-        with open(args.out + "_model_reference.csv", "w", newline="") as fr:
-            keys = sorted({k for v in ME.ref.values() for k in v})
-            wr = csv.writer(fr); wr.writerow(["reference"] + keys)
-            for name, v in ME.ref.items():
-                wr.writerow([name] + [v.get(k, "") for k in keys])
-    rows, best, select = [], None, None
+    rows, best, select = [], None, args.select
     for s in args.sigma:
         btr = cached_bins(args, pairs, train, s, "train")
         for c in args.robust:
@@ -404,15 +375,7 @@ def main():
                     row.update(H.score(table))
                     print("   hold-out: " + "  ".join(f"{k} {row[k]:+.3f}" if k.startswith(("dark", "bright")) else f"{k} {row[k]:.3f}"
                                                     for k in ("region_dE00", "pixel_dE00", "contrast", "dark1", "bright99")), flush=True)
-                    if ME:
-                        mm = ME.score(table); row.update(mm)
-                        print("   model:    " + "  ".join(f"{k} {v:.3f}" for k, v in mm.items() if not k.startswith("gap")), flush=True)
                 rows.append(row)
-                if select is None:
-                    import model_eval as _M
-                    select = args.select or next((m for m in _M.DEFAULT_SELECT if m in row), "region_dE00")
-                    if H and select not in row:
-                        sys.exit(f"--select {select}: not available; choose from {sorted(k for k in row if k not in ('sigma', 'robust', 'lam', 'lam0', 'penalty', 'model'))}")
                 key = select_key(row, select) if H else 0
                 if best is None or key < best[0]:
                     best = (key, row, lut, M, g)
