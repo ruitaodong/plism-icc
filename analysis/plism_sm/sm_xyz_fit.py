@@ -29,7 +29,7 @@ Profiles from a matrix that is already fitted (no images needed), e.g. the publi
 
 Pairs: integer shift by phase correlation (ignored above 24 px), then 32 px block means in linear light
 (XYZ) on both sides; groups with a lightness correlation below --min-corr (0.6) are left out.
-Requires numpy, scipy, scikit-image, pandas, pillow; plism_icc.py and wsi_xyz.py from the repository root.
+Requires numpy, scipy, scikit-image, pandas, pillow; plism_icc.py from the repository root.
 """
 import argparse
 import csv
@@ -47,8 +47,7 @@ from scipy.optimize import least_squares
 from skimage.color import deltaE_ciede2000
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from plism_icc import M_SRGB_D50, srgb_decode, srgb_encode, xyz_to_lab   # noqa: E402
-from wsi_xyz import ICCLut16                                             # noqa: E402
+from plism_icc import ICCLut16, M_SRGB_D50, srgb_decode, srgb_encode, xyz_to_lab   # noqa: E402
 
 D50 = np.array([0.9642, 1.0, 0.82491])            # ICC profile illuminant as stored (s15Fixed16)
 V8 = np.arange(256) / 255.0

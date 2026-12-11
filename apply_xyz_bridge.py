@@ -5,7 +5,7 @@
 
 The input profile (profiles/plism_sm_xyz/plism_gt450_to_p_xyz3x3_input.icc) contains the GT450
 Segue_v2 profile followed by the PLISM 3x3 in XYZ, and expects gamma-2.2-encoded GT450 pixels, as
-stored in PLISM's GT450 slides (SVS header "Gamma = 2.2").
+stored in PLISM's GT450 images (PLISM-sm PNGs; SVS header "Gamma = 2.2").
 
 --gamma (default 1.0 = disabled): set to 2.2 if your GT450 pixels are linear rather than
 gamma-2.2 encoded. Each pixel value v (0..1) then becomes v ** (1/2.2) before the profile.
@@ -14,7 +14,6 @@ Usage
   python apply_xyz_bridge.py tile.png out.png                        # gamma-2.2 GT450 data (as in PLISM)
   python apply_xyz_bridge.py tile.png out.png --gamma 2.2            # linear GT450 data
   python apply_xyz_bridge.py tiles_dir/ out_dir/ --gamma 2.2         # batch
-  python apply_xyz_bridge.py slide.svs out.png --region X Y W H [--gamma 2.2]   # SVS region via OpenSlide
 """
 import argparse
 from pathlib import Path
@@ -56,20 +55,12 @@ def to_ufs(img: Image.Image, gamma: float = 1.0) -> Image.Image:
     return out
 
 
-def read_svs_region(path, x, y, w, h):
-    import openslide
-    img = openslide.OpenSlide(path).read_region((x, y), 0, (w, h)).convert("RGB")   # raw stored pixels
-    img.info.pop("icc_profile", None)
-    return img
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input"); ap.add_argument("output")
     ap.add_argument("--gamma", type=float, default=1.0,
                     help="gamma-encode the input first: 1 = off (default), 2.2 = linear GT450 data")
     ap.add_argument("--icc", default=str(PROFILE), help="bridge input profile (default: %(default)s)")
-    ap.add_argument("--region", nargs=4, type=int, metavar=("X", "Y", "W", "H"), help="level-0 region of an .svs")
     a = ap.parse_args()
     src, dst = Path(a.input), Path(a.output)
     bridge_transform(a.icc)
@@ -80,8 +71,7 @@ def main():
             to_ufs(Image.open(f), a.gamma).save(dst / (f.stem + ".png"))
             print(f.name)
         return
-    img = read_svs_region(str(src), *a.region) if a.region else Image.open(src)
-    to_ufs(img, a.gamma).save(dst)
+    to_ufs(Image.open(src), a.gamma).save(dst)
     print(f"{src} -> {dst}  (gamma {a.gamma:g})")
 
 

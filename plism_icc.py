@@ -8,6 +8,7 @@ Shared library of the repository.
                                    back smoothly to the affine map
   source_to_xyz, fit_xyz_matrix,   the alternative model: a fixed step source RGB -> XYZ, then one fitted
   xyz_map_lut                      3x3 matrix in XYZ; sampled to a LUT for the common outputs
+  ICCLut16                         reader for an RGB -> XYZ lut16 input profile (GT450 Segue_v2)
   srgb_decode, srgb_encode, xyz_to_lab, srgb_to_lab_d50, delta_e00
   write_devicelink                 ICC v2.4 device link, RGB(source) -> RGB(target), A2B0 lut16
   write_input_profile              ICC v2.4 input profile, RGB(source) -> Lab, built so that converting to
@@ -25,6 +26,7 @@ import struct
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
+from scipy.interpolate import RegularGridInterpolator
 
 
 # ----------------------------------------------------------------------------
@@ -202,10 +204,56 @@ def source_to_xyz(gamma="srgb", icc=None):
     icc: an RGB -> XYZ input profile with a lut16 table, e.g. the scanner's vendor profile; otherwise the
     decoding curve `gamma` followed by the sRGB primaries (their choice does not matter: M absorbs it)."""
     if icc:
-        from wsi_xyz import ICCLut16
         return ICCLut16(icc)
     dec = decoding_curve(gamma)
     return lambda rgb: dec(np.asarray(rgb, np.float64)) @ M_SRGB_D50.T
+
+
+class ICCLut16:
+    """Reader for an RGB -> XYZ ICC input profile whose A2B tag is lut16Type ('mft2'), as in the GT450
+    Segue profiles. Calling it converts (..., 3) RGB in 0..1 to XYZ (D50, white Y = 1): input curves,
+    3D grid (trilinear), output curves."""
+
+    def __init__(self, path, tag="A2B1"):  # A2B1 = media-relative colorimetric (same data as A2B0 in the Segue profiles)
+        with open(path, "rb") as f:
+            d = f.read()
+        if d[20:24] != b"XYZ ":
+            raise ValueError("profile PCS is not XYZ")
+        n = struct.unpack(">I", d[128:132])[0]
+        tags = {}
+        for i in range(n):
+            sig, off, ln = struct.unpack(">4sII", d[132 + 12 * i:144 + 12 * i])
+            tags[sig.decode()] = (off, ln)
+        if tag not in tags:
+            tag = "A2B0"
+        off, _ = tags[tag]
+        t = d[off:]
+        if t[:4] != b"mft2":
+            raise ValueError(f"{tag} is {t[:4]!r}, expected lut16 'mft2'")
+        nin, nout, g = t[8], t[9], t[10]
+        if nin != 3 or nout != 3:
+            raise ValueError(f"expected an RGB -> XYZ table, got {nin} -> {nout} channels")
+        nI, nO = struct.unpack(">HH", t[48:52])
+        p = 52
+        u16 = lambda k: np.frombuffer(t, dtype=">u2", count=k, offset=p).astype(np.float64) / 65535.0
+        self.inp = u16(nin * nI).reshape(nin, nI); p += nin * nI * 2
+        clut = u16(g ** nin * nout).reshape((g,) * nin + (nout,)); p += g ** nin * nout * 2
+        self.out = u16(nout * nO).reshape(nout, nO)
+        axis = np.linspace(0, 1, g)
+        self.interp = RegularGridInterpolator((axis,) * nin, clut)
+        # lut16 XYZ encoding: 1.0 is stored as 0x8000, i.e. value * 65535/32768
+        self.xyz_scale = 65535.0 / 32768.0
+
+    @staticmethod
+    def _curves(x, tables):
+        return np.stack([np.interp(x[..., c], np.linspace(0, 1, tables.shape[1]), tables[c])
+                         for c in range(x.shape[-1])], axis=-1)
+
+    def __call__(self, rgb01):
+        shape = rgb01.shape
+        x = self._curves(rgb01.reshape(-1, 3), self.inp)
+        y = self._curves(self.interp(x), self.out)
+        return (y * self.xyz_scale).reshape(shape)
 
 
 def fit_xyz_matrix(X, Y, w=None, max_n=300_000, seed=0):
