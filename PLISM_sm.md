@@ -17,7 +17,7 @@ Source list: `PLISM_sm_en.csv` (57,902 rows).
 - **Coordinates.** A box `x1_y1_x2_y2`, described as AT2 WSI coordinates; median 2,743 x 3,497 px
   (the smartphone microscope field). The PNGs are 512 x 512 RGB crops after alignment (about
   325 KB each). In `HRH_AT2.svs` the PNG content is not at the box position: locating it in the
-  original slides needed a search well beyond the box (see `PLISM_wsi.md`).
+  original slides needed a search well beyond the box.
 - **Groups per stain.** GV 437, LMH 436, GVH 420, MY 394, KR 393, GMH 381, LM 317, KRH 301,
   GIVH 297, GIV 297, HR 268, GM 258, HRH 255.
 - **Tissues.** All 46 types, named `NN_name`; 6-130 groups per tissue (median 106). 534 of 598
@@ -55,7 +55,7 @@ safety net.
 
 The PNGs are on the `S60` pixel grid, about **0.219 um/px**: a 512 px patch covers about 112 um,
 i.e. about 415-443 GT450 pixels and 433-461 P pixels at native resolution. Measured by registering
-PLISM tiles to the original GT450 and P slides (see `PLISM_wsi.md`); this replaces an earlier
+PLISM tiles to the original GT450 and P slides; this replaces an earlier
 estimate of 0.3-0.4 um/px from nucleus sizes. The PNG pixel values are the stored slide pixels
 (GT450 raw RGB without its embedded profile, P stored sRGB), resampled once onto that grid.
 
@@ -177,4 +177,4 @@ The same data, fitted after converting each side with fixed, known steps:
   settings, preferably on the 19 tissues present in all 13 stains.
 - PLISM-sm patches were resampled once onto the `S60` grid (mild interpolation blur); a fit on these
   may differ slightly from one on native WSI pixels. Native-resolution GT450 is crisper than P at the
-  nuclear scale (equivalent Gaussian sigma about 0.2 um, see `PLISM_wsi.md`); the resampling hides it.
+  nuclear scale (equivalent Gaussian sigma about 0.2 um); the resampling hides it.

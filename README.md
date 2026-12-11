@@ -1,14 +1,14 @@
 # plism-icc
 
-Scanner-to-scanner color calibration for digital pathology, developed on the PLISM dataset.
+Color calibration from the Leica Aperio GT450 to the Philips UltraFast Scanner (P), developed on the
+PLISM-sm images of the PLISM dataset.
 
-The tools fit a 3D lookup table (affine + 33^3 lattice) that maps the colors of a source scanner
-to a target scanner from registered image pairs, and write it as ICC profiles (device link and
-input profile) and as a `.cube` LUT. For GT450 -> Philips UFS there is also a profile-based
-alternative: the GT450's own vendor profile to CIE XYZ, then a single 3x3 matrix (see
-`profiles/plism_sm_xyz/`). The repository covers the whole path: alignment scoring,
-pyramid building, robust fitting with slide-level hold-out tuning, optional scoring through your
-own models, and applying the profiles to rasters.
+The tools fit a mapping from the colors of a source scanner to a target scanner on registered image
+pairs: a 3D lookup table (affine + 33^3 lattice), or one 3x3 matrix in CIE XYZ after the source's
+vendor profile. The result is written as ICC profiles (device link and input profile) and as a
+`.cube` LUT. The repository holds the fitted GT450 -> P profiles, the scripts that produced them,
+and the general fitting path: pyramid building, robust fitting with hold-out tuning, evaluation and
+applying a profile to an image.
 
 > Research use only. The profiles are not validated for clinical or diagnostic use.
 
@@ -20,32 +20,17 @@ Ishikawa (University of Tokyo):
 | What | Where | License |
 |------|-------|---------|
 | Original dataset. PLISM: 46 tissue types, 13 H&E staining conditions, 7 WSI scanners + 6 smartphones | Figshare+, [doi:10.25452/figshare.plus.c.6773925](https://doi.org/10.25452/figshare.plus.c.6773925) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| Subset republished with this repository. Original whole-slide images of stains `HRH` and `HR`: `HRH_GT450.svs`, `HR_GT450.svs` (0.26212 um/px), `HRH_P.tiff`, `HR_P.tiff` (0.25 um/px), `HRH_AT2.svs`; the PLISM-wsi tiles of `HRH` for `GT450` and `P` (`HRH_GT450.tar.gz`, `HRH_P.tar.gz`) and the tile list `PLISM_wsi_en.csv` | [Release PLISM_wsi](https://github.com/ruitaodong/plism-icc/releases/tag/PLISM_wsi) | CC BY 4.0 (inherited) |
 
-Two parts of PLISM are used:
+PLISM-sm is the part used here: 512 x 512 PNG fields in `<stain>/<device>/<coordinate>.png`, of which
+only the `GT450` (Leica Aperio GT450) and `P` (Philips UltraFast Scanner) images are taken: 4,454
+each, all 13 stains; lists in `lists/plism_sm/`. Get them from Figshare+; they are not republished
+here. See [PLISM_sm.md](PLISM_sm.md).
 
-- **PLISM-sm**: 512 x 512 PNG fields in `<stain>/<device>/<coordinate>.png`. Only the `GT450` and `P`
-  scanner images are used (4,454 each, all 13 stains; lists in `lists/plism_sm/`). Get them from
-  Figshare+; they are not republished here. See [PLISM_sm.md](PLISM_sm.md).
-- **PLISM-wsi**: the original slides and the tiles cut from them. The files used here are in release
-  `PLISM_wsi`, the slides as published and the PNG tiles packed as `.tar.gz`. See
-  [PLISM_wsi.md](PLISM_wsi.md).
+The GT450's vendor profile (Segue_v2), needed for the 3x3-in-XYZ mapping, is embedded in every PLISM
+GT450 slide; `HRH_GT450.svs` is in [release PLISM_wsi](https://github.com/ruitaodong/plism-icc/releases/tag/PLISM_wsi)
+(see `profiles/plism_sm_xyz/README.md`).
 
 Licensing, attribution and the list of changes are in [license.md](license.md).
-
-### Scanners
-
-| Abbrev. | Vendor | Device |
-|---------|--------|--------|
-| `S360` | Hamamatsu | NanoZoomer-S360 C13220-01 |
-| `S210` | Hamamatsu | NanoZoomer-S210 C13239-01 |
-| `SQ` | Hamamatsu | NanoZoomer-SQ C13140-D03 |
-| `S60` | Hamamatsu | NanoZoomer-S60 C13210-01 |
-| `AT2` | Leica | Aperio AT2 |
-| `GT450` | Leica | Aperio GT450 |
-| `P` | Philips | UltraFast Scanner |
-
-Only `GT450` and `P` (and one `AT2` slide for locating fields) are used here.
 
 ### Staining conditions
 
@@ -89,11 +74,9 @@ not copied into this repository.
    refit on all data.
 5. **Write.** ICC v2.4 device link (RGB -> RGB), ICC v2.4 input profile (RGB -> Lab, target
    treated as sRGB), `.cube` and `.npy`.
-6. **Apply.** `apply_icc_patch.py` (one image), `icc_tiff.py` (TIFF files and folders, keeping
-   pyramids, tiling and tags), `apply_icc_rasterio.py` or `svs_scale_icc.py` (rasterio, whole
-   slides); all evaluate the device link's table with tetrahedral interpolation, as LittleCMS
-   does without transform precalculation. Alternatively, embed the input profile so color-managed viewers convert the
-   image.
+6. **Apply.** `apply_icc_patch.py` evaluates the device link's table with tetrahedral
+   interpolation, as LittleCMS does without transform precalculation. Alternatively, embed the
+   input profile so color-managed viewers convert the image.
 7. **Check.** `grid_eval.py` scores every hold-out patch and draws random and worst cases.
 
 ## Repository contents
@@ -101,36 +84,23 @@ not copied into this repository.
 | File | Purpose |
 |------|---------|
 | `h5_pyramid.py` | Patch HDF5 -> pyramidal TIFF per patch (L1 = 1/2, L2 = 1/4, ...; level 0 is not stored). Gaussian + 2x2 reduce in linear light; uint8/uint16/float16/float32; top-level pages (default, OpenSlide-readable) or SubIFDs; `--only N` writes a single level. Metadata (equivalent blur, sampling grid) in the ImageDescription. |
-| `fit_pyr.py` | Main fitting tool: source/target pyramid lists at `--level`, extra `--sigma` grid, `--robust` and `--lam` grids, lattice penalty (`--penalty slope` default, or `curvature` with a ridge `--lam0`), `--model xyz` for a 3x3 matrix in XYZ instead of the cube, slide-level hold-out (`--group-regex`, or your own `--train-list` / `--test-list`), cached histograms, tuning table, optional `--model-plugin`, profile output. |
-| `model_eval.py` | Scores candidate profiles through your own segmentation/classification models (agreement of outputs on mapped source vs target tiles, with raw and ceiling references). Used by `fit_pyr.py --model-plugin`. |
-| `model_plugin_template.py` | Template plugin (PyTorch, ONNX variant in comments): `TILE`, `load()`, `predict()` returning probabilities and optional features. |
+| `fit_pyr.py` | Main fitting tool: source/target pyramid lists at `--level`, extra `--sigma` grid, `--robust` and `--lam` grids, lattice penalty (`--penalty slope` default, or `curvature` with a ridge `--lam0`), `--model xyz` for a 3x3 matrix in XYZ instead of the cube, slide-level hold-out (`--group-regex`, or your own `--train-list` / `--test-list`), cached histograms, tuning table, profile output. |
 | `fit_blur.py` | Same fit (cube or `--model xyz`) directly from two patch HDF5 files, without pyramids or tuning. Saves/merges joint histograms (`--save-bins`, `--from-bins`, `--shard i/n`) for parallel extraction and refits. |
-| `fit_correct.py` | Registration-based variant: per-patch and per-block alignment, block averaging, fit, correction of every source patch, before/after metrics and a comparison figure. |
 | `align_score.py` | Alignment score per patch (L* correlation before shift, best shift, after shift, overlap, texture, tissue) and optionally per block (`--grid N`). |
 | `apply_icc_patch.py` | Apply a device link to one image (PNG/TIFF/...); minimal, numpy + Pillow only. Also the device-link reader of the other tools: `apply(icc, rgb_uint8)`, `read_devicelink`, `tetrahedral`, `devicelink_table` (all 256^3 colors), `apply_table`. |
-| `icc_tiff.py` | Apply a device link to TIFFs or whole folders: every level of a pyramid (top-level pages or SubIFDs), tiling, compression, predictor and description kept; page-by-page for files such as SVS (label/macro left unchanged); 8/16-bit and float; `--compression deflate|lzw|jpeg|none`, `--quality`. Loads one image at a time into memory, so it is meant for patches and pyramids, not full-resolution whole slides. |
-| `apply_icc_rasterio.py` | Apply a device link or input profile to a raster (`apply`), embed an input profile (`tag`), or inspect one (`info`). Device links: own tetrahedral evaluation; input profiles: LittleCMS, relative colorimetric, without precalculation (within 1-2 levels of the device link). |
-| `svs_scale_icc.py` | Rescale a whole slide to a target pixel size and apply a device link in one chunked pass (rasterio); tiled BigTIFF with overviews, constant memory. |
-| `linearize.py` | Remove the gamma encoding (slide `Gamma`, `--gamma`, or the sRGB curve) from slide regions or patches; 16-bit or float TIFF. |
 | `affine_icc.py` | Write a linear-light affine map (3 x 4 matrix, gamma in / out) as an exact device link and as an input / output profile pair (`profiles/plism_sm_affine/`). |
-| `decompose_devicelink.py` | Split a device link into an input + output profile pair for tools without device-link support (libvips, Pillow). |
-| `grid_eval.py`, `run_grid_eval.sh` | Per-patch hold-out evaluation of a fitted device link against the reference (region/pixel dE00, contrast, dark tail) to CSV, and a grid of N random and N worst patches with an error map; the shell script runs several source scanners in parallel. |
-| `relayout_tiff.py` | Lossless conversion of pyramidal TIFFs between top-level pages and SubIFDs (libtiff `tiffcp` drops SubIFDs). |
-| `apply_xyz_bridge.py` | Apply the GT450 -> P XYZ bridge with Pillow/LittleCMS: optional `--gamma` encoding (default off), then the bridge input profile -> sRGB; tiles, folders or OpenSlide regions. The profile is not shipped: build it first (`profiles/plism_sm_xyz/README.md`). |
-| `wsi_xyz.py` | Pixels to CIE XYZ (D50): Philips UFS pixels via the sRGB definition, GT450 pixels via a Segue lut16 profile; `xyz_to_lab`. |
+| `grid_eval.py` | Per-patch hold-out evaluation of a fitted device link against the reference (region/pixel dE00, contrast, dark tail) to CSV, and a grid of N random and N worst patches with an error map. |
+| `apply_xyz_bridge.py` | Apply the GT450 -> P XYZ bridge with Pillow/LittleCMS: optional `--gamma` encoding (default off), then the bridge input profile -> sRGB; single images or folders. The profile is not shipped: build it first (`profiles/plism_sm_xyz/README.md`). |
 | `analysis/plism_sm/` | PLISM-sm analyses. `sm_prep_chunk.py`, `sm_fit.py`: pair preparation and LUT fit / hold-out evaluation for one setting. `sm_xyz_fit.py`: the XYZ bridge (alignment, linear-light block means, soft-L1 fit of a 3x3 on Lab differences, 15% hold-out and leave-one-stain-out); writes the ICC input profile and device link, also from an existing matrix (`--from-matrix`). |
-| `analysis/plism_wsi/` | Cropping PLISM fields from the original slides with OpenSlide (example boxes for `HRH` prostate). |
-| `plism_icc.py` | Shared library: patch listing, sRGB / Lab / dE00, lattice fit (`fit_lut`, `apply_lut`), ICC and `.cube` writers. |
-| `gdal/` | Whole-slide resampling to a target pixel size with GDAL command-line tools: `wld_warp.sh`, `svs_warp_icc.sh` (resample, then `tificc` with a device link), `resample-job.yaml` (the same as a Kubernetes job). |
+| `plism_icc.py` | Shared library: patch listing, sRGB / Lab / dE00, lattice fit (`fit_lut`, `apply_lut`), the 3x3-in-XYZ model and the reader for the vendor profile (`ICCLut16`), ICC and `.cube` writers. |
 | `tests/` | Smoke tests on synthetic data: lattice fit, linear map in XYZ, robust fits, ICC writers against the readers and LittleCMS, the pipeline end to end with both models. `python -m pytest tests -q` (about 1 min). |
 
 Requirements: `pip install -r requirements.txt` (`numpy scipy scikit-image h5py tifffile imagecodecs
-pillow matplotlib`); optional per tool: `rasterio` (`apply_icc_rasterio.py`, `svs_scale_icc.py`),
-`openslide-python` (reading slides), `pandas` (`analysis/plism_sm/`), `pytest`. The scripts import each other from the repository root; run them from a clone.
+pillow matplotlib`); optional: `pandas` (`analysis/plism_sm/`), `pytest`. The scripts import each other from the repository root; run them from a clone.
 
 The ICC description and copyright tags default to PLISM (`... -> P (Philips)`, `Derived from PLISM
 (CC BY 4.0), Ochi et al. 2024`). For profiles fitted on other data, set `--name`, `--target-name`
-and `--copyright` in `fit_pyr.py`, `fit_blur.py` and `fit_correct.py`.
+and `--copyright` in `fit_pyr.py` and `fit_blur.py`.
 
 ## Typical workflow
 
@@ -151,8 +121,6 @@ python grid_eval.py --src src_pyr --ref tgt_pyr --icc src_to_tgt_devicelink.icc 
 
 # 4. apply (images read the same way as the training data)
 python apply_icc_patch.py src_to_tgt_devicelink.icc patch.png patch_as_tgt.png
-python icc_tiff.py src_to_tgt_devicelink.icc src_pyr/ src_as_tgt_pyr/
-python apply_icc_rasterio.py apply input.tif src_to_tgt_devicelink.icc output.tif
 ```
 
 Outputs of `fit_pyr.py`:
@@ -164,7 +132,6 @@ Outputs of `fit_pyr.py`:
 | `<out>.cube`, `<out>_lut.npy` | Same LUT as `.cube` and as a (33, 33, 33, 3) NumPy array |
 | `<out>_tuning.csv` | Hold-out metrics for every candidate setting |
 | `<out>_split.csv` | Train / hold-out assignment of every patch |
-| `<out>_model_reference.csv` | Raw and ceiling references (with `--model-plugin`) |
 
 With `--model xyz` the fit is a linear map in XYZ instead of the cube:
 
@@ -196,11 +163,8 @@ affine base.
   that no color mapping can remove.
 - `contrast`: median ratio of local L* spread, mapped / target (1 = same local contrast).
 - `dark1`, `bright99`: L* difference of the darkest 1% and brightest 1% of pixels.
-- With a model plugin: probability-map agreement, boundary-tolerant Dice, class-area error,
-  classification agreement and kappa, feature cosine similarity and retrieval, each also as the
-  fraction of the gap closed between "raw" and an estimated "ceiling".
 
-## Findings on PLISM
+## Findings on PLISM-sm
 
 **Registration and scale (PLISM-sm).** The GT450 and P fields are aligned as published: lightness
 correlation 0.93, median shift 1 px, 97% of pairs above 0.6. The PNGs are on the `S60` pixel grid,
@@ -219,8 +183,7 @@ stains (`GV`, `LM`, `HR`, `GIV`) are hardest. A linear-light affine map (12 numb
 - The Philips UFS applies its own calibration on the scanner (matrix-only profile, absolute
   colorimetric rendering to sRGB). Stored P pixels are sRGB; the profile kept with iSyntax files
   documents that conversion and must not be applied again.
-- PLISM's tiles (PLISM-sm and PLISM-wsi) are these stored pixels, resampled to the `S60` grid
-  (about 0.219 um/px); see `PLISM_wsi.md`.
+- The PLISM-sm PNGs are these stored pixels, resampled to the `S60` grid (about 0.219 um/px).
 
 **Profile-based bridge.** Converting GT450 with its vendor profile and P with the sRGB definition
 leaves a difference that is linear in light: one 3x3 matrix in XYZ reaches region dE00 0.744 on a
@@ -228,10 +191,6 @@ leaves a difference that is linear in light: one 3x3 matrix in XYZ reaches regio
 33^3 LUT, with sensible behaviour for white, gray and saturated colors. The vendor profile alone
 reduces the error from 8.8 to 5.6; the matrix removes P's darker glass rendering and a hue rotation
 of about 11 deg. Details in `PLISM_sm.md` section 6 and `profiles/plism_sm_xyz/`.
-
-**Sharpness.** At native resolution, GT450 is crisper than P at the nuclear scale (equivalent
-Gaussian sigma about 0.2 um), consistent with its in-scanner filter; resampling to the PLISM grid
-hides this. See `PLISM_wsi.md`.
 
 ## Practical guidance
 
@@ -282,20 +241,18 @@ hides this. See `PLISM_wsi.md`.
 - **ICC is static.** Remaining sharpness and noise differences between scanners need a separate
   spatial step or training-time augmentation.
 
-## Published results (PLISM only)
+## Published results
 
 | Folder | Content |
 |---|---|
 | `profiles/plism_sm_lut/` | PLISM-sm GT450 -> P 33^3 LUT profile (robust c = 2, lambda 1e-4), tuning and 15% hold-out tables |
 | `profiles/plism_sm_affine/` | the same mapping as a linear-light affine (12 numbers) with exact ICC files |
 | `profiles/plism_sm_xyz/` | profile-based bridge: GT450 Segue_v2 -> XYZ -> 3x3 (9 numbers); the ICC input profile and device link are built from the matrix and the Segue_v2 profile, not shipped |
-| `analysis/plism_wsi/` | OpenSlide crops of PLISM fields from the original slides |
 | `analysis/plism_sm/` | pair preparation and fit / evaluation scripts for PLISM-sm |
 | `lists/plism_sm/` | PLISM-sm GT450/P file lists and manifests |
 | `figures/` | PLISM-sm figures (hold-out examples, affine vs LUT); captions in `figures/README.md` |
 
-See `PLISM_sm.md` for the PLISM-sm findings and `PLISM_wsi.md` for the tile geometry, slide
-headers, registration and sharpness.
+See `PLISM_sm.md` for the details.
 
 ## Citation
 
